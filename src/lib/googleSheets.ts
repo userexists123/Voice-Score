@@ -1,4 +1,3 @@
-// src/lib/googleSheets.ts
 import { createId, extractGoogleSheetId } from './ids';
 import type { Player, SheetTabCheck, TeamCode } from '../types';
 
@@ -6,38 +5,13 @@ const REQUIRED_TABS = ['Roster', 'MatchMeta', 'Events', 'PlayerStats', 'TeamStat
 const REQUIRED_ROSTER_COLUMNS = ['team_code', 'jersey_no', 'player_name'] as const;
 const OPTIONAL_ROSTER_COLUMNS = ['position', 'aliases'] as const;
 
-type GvizCell = {
-  v?: string | number | boolean | null;
-  f?: string | null;
-};
-
-type GvizResponse = {
-  status: 'ok' | 'error';
-  table?: {
-    cols?: Array<{ label?: string; id?: string }>;
-    rows?: Array<{ c?: Array<GvizCell | null> }>;
-  };
-  errors?: Array<{ detailed_message?: string; message?: string }>;
-};
-
-function buildGvizUrl(sheetId: string, tabName: string): string {
+function buildCsvUrl(sheetId: string, tabName: string): string {
   const params = new URLSearchParams({
+    format: 'csv',
     sheet: tabName,
-    tqx: 'out:json',
   });
 
-  return `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?${params.toString()}`;
-}
-
-function parseGvizResponse(raw: string): GvizResponse {
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-
-  if (start === -1 || end === -1) {
-    throw new Error('Google Sheets returned an unreadable response.');
-  }
-
-  return JSON.parse(raw.slice(start, end + 1)) as GvizResponse;
+  return `https://docs.google.com/spreadsheets/d/${sheetId}/export?${params.toString()}`;
 }
 
 function normalizeHeader(value: string): string {
@@ -49,32 +23,62 @@ function normalizeTeamCode(value: string): TeamCode | null {
   return normalized === 'red' || normalized === 'blue' ? normalized : null;
 }
 
-function coerceCell(cell: GvizCell | null | undefined): string {
-  if (!cell) return '';
-  if (typeof cell.f === 'string' && cell.f.trim()) return cell.f.trim();
-  if (cell.v === null || cell.v === undefined) return '';
-  return String(cell.v).trim();
+function parseCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    const next = line[index + 1];
+
+    if (char === '"') {
+      if (inQuotes && next === '"') {
+        current += '"';
+        index += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+
+    if (char === ',' && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+      continue;
+    }
+
+    current += char;
+  }
+
+  result.push(current.trim());
+  return result;
+}
+
+function parseCsv(text: string): string[][] {
+  return text
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map(parseCsvLine);
 }
 
 async function fetchTabMatrix(sheetId: string, tabName: string): Promise<string[][]> {
-  const response = await fetch(buildGvizUrl(sheetId, tabName));
+  const response = await fetch(buildCsvUrl(sheetId, tabName));
 
   if (!response.ok) {
-    throw new Error(`Could not reach the ${tabName} tab.`);
+    throw new Error(`Could not read the ${tabName} tab.`);
   }
 
-  const raw = await response.text();
-  const parsed = parseGvizResponse(raw);
+  const text = await response.text();
+  const matrix = parseCsv(text);
 
-  if (parsed.status !== 'ok') {
-    const detail = parsed.errors?.[0]?.detailed_message ?? parsed.errors?.[0]?.message;
-    throw new Error(detail || `${tabName} could not be read.`);
+  if (!matrix.length) {
+    return [];
   }
 
-  const rows = parsed.table?.rows ?? [];
-  const matrix = rows.map((row) => (row.c ?? []).map((cell) => coerceCell(cell)));
-
-  return matrix.filter((row) => row.some((value) => value !== ''));
+  return matrix;
 }
 
 function buildHeaderMap(headerRow: string[]): Record<string, number> {
@@ -157,11 +161,39 @@ function mapRosterRows(rows: string[][]): Player[] {
 
 async function checkTab(sheetId: string, tabName: string): Promise<SheetTabCheck> {
   try {
-    await fetchTabMatrix(sheetId, tabName);
+    const rows = await fetchTabMatrix(sheetId, tabName);
+
+    if (tabName === 'Roster') {
+      if (!rows.length) {
+        return {
+          name: tabName,
+          status: 'missing',
+          note: 'Tab exists but is empty.',
+        };
+      }
+
+      const headerMap = buildHeaderMap(rows[0]);
+      const missingColumns = REQUIRED_ROSTER_COLUMNS.filter((column) => headerMap[column] === undefined);
+
+      if (missingColumns.length) {
+        return {
+          name: tabName,
+          status: 'missing',
+          note: `Missing required columns: ${missingColumns.join(', ')}.`,
+        };
+      }
+
+      return {
+        name: tabName,
+        status: 'ready',
+        note: 'Roster tab is readable and has the required columns.',
+      };
+    }
+
     return {
       name: tabName,
       status: 'ready',
-      note: tabName === 'Roster' ? 'Readable now.' : 'Tab already exists.',
+      note: rows.length ? 'Tab already exists.' : 'Tab exists and is currently empty.',
     };
   } catch {
     return {
@@ -169,8 +201,8 @@ async function checkTab(sheetId: string, tabName: string): Promise<SheetTabCheck
       status: 'missing',
       note:
         tabName === 'Roster'
-          ? 'Missing or unreadable.'
-          : 'Missing now. Can be initialized during sheet-write phases.',
+          ? 'Missing, private, or unreadable.'
+          : 'Missing now. Can be initialized during later sheet-write phases.',
     };
   }
 }
@@ -190,7 +222,7 @@ export async function loadSetupFromGoogleSheet(sheetUrl: string): Promise<{
   const rosterTab = tabChecks.find((tab) => tab.name === 'Roster');
 
   if (!rosterTab || rosterTab.status !== 'ready') {
-    throw new Error('Roster tab was not found. Expected a public tab named Roster.');
+    throw new Error('Roster tab is missing, private, empty, or has invalid headers.');
   }
 
   const rosterRows = await fetchTabMatrix(sheetId, 'Roster');
