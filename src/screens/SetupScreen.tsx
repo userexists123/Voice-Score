@@ -1,9 +1,11 @@
 import { motion } from 'framer-motion';
 import { ScreenContainer } from '../components/ScreenContainer';
+import { RosterPreview } from '../components/RosterPreview';
 import { useAppState } from '../state/AppStateContext';
 
 export function SetupScreen() {
-  const { setupDraft, setSetupDraft, startMatchFromSetup } = useAppState();
+  const { setupDraft, setSetupDraft, startMatchFromSetup, roster, seedPhaseOneData } =
+    useAppState();
 
   const canStart =
     setupDraft.teamRedName.trim() &&
@@ -82,7 +84,23 @@ export function SetupScreen() {
               {setupDraft.sheetUrl || '—'}
             </p>
           </div>
+
+          <button
+            type="button"
+            className="vs-button-secondary mt-4 w-full"
+            onClick={seedPhaseOneData}
+          >
+            Load Mock Roster
+          </button>
         </section>
+
+        {roster.length ? (
+          <RosterPreview
+            roster={roster}
+            redTeamName={setupDraft.teamRedName}
+            blueTeamName={setupDraft.teamBlueName}
+          />
+        ) : null}
 
         <button
           type="button"

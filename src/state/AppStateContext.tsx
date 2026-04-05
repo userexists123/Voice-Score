@@ -16,6 +16,7 @@ import type {
   TeamStats,
 } from '../types';
 import { createId, extractGoogleSheetId } from '../lib/ids';
+import { createSeedBundle } from '../lib/mockData';
 
 interface AppStateContextValue extends AppState {
   setSetupDraft: (draft: Partial<SetupDraft>) => void;
@@ -28,6 +29,7 @@ interface AppStateContextValue extends AppState {
   startMatchFromSetup: () => void;
   finishMatch: () => void;
   resetAll: () => void;
+  seedPhaseOneData: () => void;
 }
 
 const AppStateContext = createContext<AppStateContextValue | null>(null);
@@ -87,8 +89,32 @@ export function AppStateProvider({ children }: PropsWithChildren) {
     setCards((prev) => [card, ...prev]);
   };
 
+  const seedPhaseOneData = () => {
+    const seeded = createSeedBundle({
+      redTeamName: setupDraft.teamRedName.trim() || 'Red Team',
+      blueTeamName: setupDraft.teamBlueName.trim() || 'Blue Team',
+    });
+
+    setRoster(seeded.roster);
+    setCards(seeded.cards);
+    setPlayerStats(seeded.playerStats);
+    setTeamStats(seeded.teamStats);
+  };
+
   const startMatchFromSetup = () => {
     const now = new Date().toISOString();
+
+    if (!roster.length) {
+      const seeded = createSeedBundle({
+        redTeamName: setupDraft.teamRedName.trim(),
+        blueTeamName: setupDraft.teamBlueName.trim(),
+      });
+
+      setRoster(seeded.roster);
+      setCards(seeded.cards);
+      setPlayerStats(seeded.playerStats);
+      setTeamStats(seeded.teamStats);
+    }
 
     setMatchConfig({
       matchId: createId('match'),
@@ -142,6 +168,7 @@ export function AppStateProvider({ children }: PropsWithChildren) {
     startMatchFromSetup,
     finishMatch,
     resetAll,
+    seedPhaseOneData,
   };
 
   return (

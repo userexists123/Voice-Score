@@ -104,3 +104,8 @@ export interface AppState {
   playerStats: PlayerStats[];
   teamStats: TeamStats[];
 }
+
+export interface SeedOptions {
+  redTeamName: string;
+  blueTeamName: string;
+}

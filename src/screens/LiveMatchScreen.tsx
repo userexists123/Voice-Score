@@ -1,10 +1,12 @@
 import { motion } from 'framer-motion';
+import { EventCardList } from '../components/EventCardList';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { SummaryStrip } from '../components/SummaryStrip';
 import { useAppState } from '../state/AppStateContext';
 
 export function LiveMatchScreen() {
-  const { matchConfig, cards, finishMatch, goToScreen, teamStats } = useAppState();
+  const { matchConfig, cards, finishMatch, goToScreen, teamStats, roster } =
+    useAppState();
 
   return (
     <ScreenContainer
@@ -58,8 +60,8 @@ export function LiveMatchScreen() {
         <section className="vs-card p-4">
           <h2 className="text-sm font-semibold text-white">Voice control placeholder</h2>
           <p className="mt-2 text-sm text-slate-300">
-            Hold-to-talk, transcript, parser, and draft-card creation will be added in
-            later phases.
+            This button is intentionally inactive in Phase 1. Real press-talk-release
+            voice capture belongs to Phase 3.
           </p>
 
           <button
@@ -71,11 +73,12 @@ export function LiveMatchScreen() {
         </section>
 
         <section className="vs-card p-4">
-          <h2 className="text-sm font-semibold text-white">Card stack placeholder</h2>
-          <div className="mt-3 rounded-xl border border-dashed border-white/15 p-4 text-sm text-slate-400">
-            No event cards yet. Phase 1 only establishes screen structure and state
-            shape.
-          </div>
+          <h2 className="mb-3 text-sm font-semibold text-white">Mock card stack</h2>
+          <EventCardList
+            cards={cards}
+            roster={roster}
+            emptyText="No seeded cards yet. Load mock data from setup first."
+          />
         </section>
 
         <button
