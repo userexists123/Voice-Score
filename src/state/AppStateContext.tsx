@@ -1,3 +1,4 @@
+// src/state/AppStateContext.tsx
 import {
   createContext,
   useContext,
@@ -16,7 +17,12 @@ import type {
   TeamStats,
 } from '../types';
 import { createId, extractGoogleSheetId } from '../lib/ids';
-import { createSeedBundle } from '../lib/mockData';
+import {
+  createEmptyPlayerStats,
+  createEmptyTeamStats,
+  createSeedBundle,
+} from '../lib/mockData';
+import { loadSetupFromGoogleSheet } from '../lib/googleSheets';
 
 interface AppStateContextValue extends AppState {
   setSetupDraft: (draft: Partial<SetupDraft>) => void;
@@ -30,6 +36,7 @@ interface AppStateContextValue extends AppState {
   finishMatch: () => void;
   resetAll: () => void;
   seedPhaseOneData: () => void;
+  loadRosterFromSheet: () => Promise<boolean>;
 }
 
 const AppStateContext = createContext<AppStateContextValue | null>(null);
@@ -47,6 +54,17 @@ function createEmptyMatchConfig(): MatchConfig {
   };
 }
 
+function createEmptySheetLoad(): AppState['sheetLoad'] {
+  return {
+    status: 'idle',
+    sheetId: '',
+    error: null,
+    rosterSource: null,
+    lastLoadedAt: null,
+    tabChecks: [],
+  };
+}
+
 function createInitialState(): AppState {
   return {
     activeScreen: 'setup',
@@ -60,6 +78,7 @@ function createInitialState(): AppState {
     cards: [],
     playerStats: [],
     teamStats: [],
+    sheetLoad: createEmptySheetLoad(),
   };
 }
 
@@ -76,9 +95,25 @@ export function AppStateProvider({ children }: PropsWithChildren) {
     initialState.playerStats,
   );
   const [teamStats, setTeamStats] = useState<TeamStats[]>(initialState.teamStats);
+  const [sheetLoad, setSheetLoad] = useState(initialState.sheetLoad);
 
   const setSetupDraft = (draft: Partial<SetupDraft>) => {
-    setSetupDraftState((prev) => ({ ...prev, ...draft }));
+    setSetupDraftState((prev) => {
+      const next = { ...prev, ...draft };
+
+      if (
+        draft.sheetUrl !== undefined &&
+        draft.sheetUrl.trim() !== prev.sheetUrl.trim()
+      ) {
+        setRoster([]);
+        setCards([]);
+        setPlayerStats([]);
+        setTeamStats([]);
+        setSheetLoad(createEmptySheetLoad());
+      }
+
+      return next;
+    });
   };
 
   const goToScreen = (screen: ScreenName) => {
@@ -99,27 +134,68 @@ export function AppStateProvider({ children }: PropsWithChildren) {
     setCards(seeded.cards);
     setPlayerStats(seeded.playerStats);
     setTeamStats(seeded.teamStats);
+    setSheetLoad({
+      status: 'ready',
+      sheetId: '',
+      error: null,
+      rosterSource: 'mock',
+      lastLoadedAt: new Date().toISOString(),
+      tabChecks: [],
+    });
+  };
+
+  const loadRosterFromSheet = async () => {
+    setSheetLoad((prev) => ({
+      ...prev,
+      status: 'loading',
+      error: null,
+      sheetId: extractGoogleSheetId(setupDraft.sheetUrl),
+    }));
+
+    try {
+      const loaded = await loadSetupFromGoogleSheet(setupDraft.sheetUrl.trim());
+      setRoster(loaded.roster);
+      setCards([]);
+      setPlayerStats(createEmptyPlayerStats(loaded.roster));
+      setTeamStats(createEmptyTeamStats());
+      setSheetLoad({
+        status: 'ready',
+        sheetId: loaded.sheetId,
+        error: null,
+        rosterSource: 'sheet',
+        lastLoadedAt: new Date().toISOString(),
+        tabChecks: loaded.tabChecks,
+      });
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not load roster from the sheet.';
+      setRoster([]);
+      setCards([]);
+      setPlayerStats([]);
+      setTeamStats([]);
+      setSheetLoad({
+        status: 'error',
+        sheetId: extractGoogleSheetId(setupDraft.sheetUrl),
+        error: message,
+        rosterSource: null,
+        lastLoadedAt: null,
+        tabChecks: [],
+      });
+      return false;
+    }
   };
 
   const startMatchFromSetup = () => {
-    const now = new Date().toISOString();
-
     if (!roster.length) {
-      const seeded = createSeedBundle({
-        redTeamName: setupDraft.teamRedName.trim(),
-        blueTeamName: setupDraft.teamBlueName.trim(),
-      });
-
-      setRoster(seeded.roster);
-      setCards(seeded.cards);
-      setPlayerStats(seeded.playerStats);
-      setTeamStats(seeded.teamStats);
+      return;
     }
+
+    const now = new Date().toISOString();
 
     setMatchConfig({
       matchId: createId('match'),
       sheetUrl: setupDraft.sheetUrl.trim(),
-      sheetId: extractGoogleSheetId(setupDraft.sheetUrl),
+      sheetId: sheetLoad.sheetId || extractGoogleSheetId(setupDraft.sheetUrl),
       teamRedName: setupDraft.teamRedName.trim(),
       teamBlueName: setupDraft.teamBlueName.trim(),
       status: 'live',
@@ -148,6 +224,7 @@ export function AppStateProvider({ children }: PropsWithChildren) {
     setCards(next.cards);
     setPlayerStats(next.playerStats);
     setTeamStats(next.teamStats);
+    setSheetLoad(next.sheetLoad);
   };
 
   const value: AppStateContextValue = {
@@ -158,6 +235,7 @@ export function AppStateProvider({ children }: PropsWithChildren) {
     cards,
     playerStats,
     teamStats,
+    sheetLoad,
     setSetupDraft,
     setRoster,
     setCards,
@@ -169,6 +247,7 @@ export function AppStateProvider({ children }: PropsWithChildren) {
     finishMatch,
     resetAll,
     seedPhaseOneData,
+    loadRosterFromSheet,
   };
 
   return (

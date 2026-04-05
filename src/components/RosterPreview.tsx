@@ -1,9 +1,11 @@
+// src/components/RosterPreview.tsx
 import type { Player, TeamCode } from '../types';
 
 interface RosterPreviewProps {
   roster: Player[];
   redTeamName: string;
   blueTeamName: string;
+  sourceLabel?: string;
 }
 
 function TeamColumn({
@@ -38,7 +40,10 @@ function TeamColumn({
           >
             <div>
               <p className="text-sm font-medium text-slate-100">{player.playerName}</p>
-              <p className="text-xs text-slate-400">{player.position || '—'}</p>
+              <p className="text-xs text-slate-400">
+                {player.position || '—'}
+                {player.aliases.length ? ` · ${player.aliases.join(', ')}` : ''}
+              </p>
             </div>
             <span className="vs-badge">#{player.jerseyNo}</span>
           </div>
@@ -52,6 +57,7 @@ export function RosterPreview({
   roster,
   redTeamName,
   blueTeamName,
+  sourceLabel,
 }: RosterPreviewProps) {
   const redPlayers = roster.filter((player) => player.teamCode === 'red');
   const bluePlayers = roster.filter((player) => player.teamCode === 'blue');
@@ -59,8 +65,8 @@ export function RosterPreview({
   return (
     <section className="vs-card p-4">
       <div className="mb-4 flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-white">Mock roster preview</h2>
-        <span className="text-xs text-slate-400">Phase 1 seed data</span>
+        <h2 className="text-sm font-semibold text-white">Roster preview</h2>
+        <span className="text-xs text-slate-400">{sourceLabel ?? 'Loaded roster'}</span>
       </div>
 
       <div className="grid gap-3">

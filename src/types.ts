@@ -1,3 +1,4 @@
+// src/types.ts
 export type TeamCode = 'red' | 'blue';
 export type MatchStatus = 'setup' | 'live' | 'finished';
 export type EventCardStatus = 'draft' | 'confirmed' | 'rejected';
@@ -13,6 +14,8 @@ export type EventType =
   | 'yellow_card'
   | 'red_card';
 export type EventOutcome = 'none' | 'failed' | 'on_target' | 'successful';
+export type SheetLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
+export type SheetTabStatus = 'ready' | 'missing';
 
 export interface MatchConfig {
   matchId: string;
@@ -87,6 +90,21 @@ export interface TeamStats {
   redCards: number;
 }
 
+export interface SheetTabCheck {
+  name: string;
+  status: SheetTabStatus;
+  note: string;
+}
+
+export interface SheetLoadState {
+  status: SheetLoadStatus;
+  sheetId: string;
+  error: string | null;
+  rosterSource: 'sheet' | 'mock' | null;
+  lastLoadedAt: string | null;
+  tabChecks: SheetTabCheck[];
+}
+
 export type ScreenName = 'setup' | 'live' | 'report';
 
 export interface SetupDraft {
@@ -103,6 +121,7 @@ export interface AppState {
   cards: EventCard[];
   playerStats: PlayerStats[];
   teamStats: TeamStats[];
+  sheetLoad: SheetLoadState;
 }
 
 export interface SeedOptions {

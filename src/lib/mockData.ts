@@ -1,3 +1,4 @@
+// src/lib/mockData.ts
 import { createId } from './ids';
 import type {
   EventCard,
@@ -9,6 +10,61 @@ import type {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+export function createEmptyPlayerStats(roster: Player[]): PlayerStats[] {
+  return roster.map((player) => ({
+    playerId: player.id,
+    teamCode: player.teamCode,
+    jerseyNo: player.jerseyNo,
+    playerName: player.playerName,
+    position: player.position,
+    passesAttempted: 0,
+    passesCompleted: 0,
+    failedPasses: 0,
+    shots: 0,
+    shotsOnTarget: 0,
+    goals: 0,
+    assists: 0,
+    saves: 0,
+    dribblesSuccessful: 0,
+    recoveries: 0,
+    yellowCards: 0,
+    redCards: 0,
+  }));
+}
+
+export function createEmptyTeamStats(): TeamStats[] {
+  return [
+    {
+      teamCode: 'red',
+      goals: 0,
+      shots: 0,
+      shotsOnTarget: 0,
+      saves: 0,
+      passesAttempted: 0,
+      passesCompleted: 0,
+      failedPasses: 0,
+      dribblesSuccessful: 0,
+      recoveries: 0,
+      yellowCards: 0,
+      redCards: 0,
+    },
+    {
+      teamCode: 'blue',
+      goals: 0,
+      shots: 0,
+      shotsOnTarget: 0,
+      saves: 0,
+      passesAttempted: 0,
+      passesCompleted: 0,
+      failedPasses: 0,
+      dribblesSuccessful: 0,
+      recoveries: 0,
+      yellowCards: 0,
+      redCards: 0,
+    },
+  ];
 }
 
 export function createMockRoster(): Player[] {
