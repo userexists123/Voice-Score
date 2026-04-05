@@ -1,17 +1,74 @@
+// src/screens/LiveMatchScreen.tsx
 import { motion } from 'framer-motion';
+import { useEffect, useMemo, useState } from 'react';
 import { EventCardList } from '../components/EventCardList';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { SummaryStrip } from '../components/SummaryStrip';
+import { useHoldToTalk } from '../hooks/useHoldToTalk';
 import { useAppState } from '../state/AppStateContext';
+
+function getMicButtonTone(status: 'idle' | 'listening' | 'processing' | 'error') {
+  if (status === 'listening') {
+    return 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100 shadow-lg shadow-emerald-950/40';
+  }
+
+  if (status === 'processing') {
+    return 'border-amber-400/40 bg-amber-500/15 text-amber-100';
+  }
+
+  if (status === 'error') {
+    return 'border-rose-400/40 bg-rose-500/15 text-rose-100';
+  }
+
+  return 'border-sky-400/30 bg-sky-500/10 text-sky-200';
+}
+
+function getMicButtonLabel(status: 'idle' | 'listening' | 'processing' | 'error') {
+  if (status === 'listening') return 'Listening... release to finalize';
+  if (status === 'processing') return 'Finalizing transcript...';
+  if (status === 'error') return 'Tap again after fixing the error';
+  return 'Press and hold to talk';
+}
 
 export function LiveMatchScreen() {
   const { matchConfig, cards, finishMatch, goToScreen, teamStats, roster } =
     useAppState();
+  const {
+    support,
+    permission,
+    status,
+    interimTranscript,
+    finalTranscript,
+    lastTranscript,
+    error,
+    startListening,
+    stopListening,
+    clearError,
+  } = useHoldToTalk();
+  const [transcriptHistory, setTranscriptHistory] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!lastTranscript) return;
+
+    setTranscriptHistory((current) => {
+      if (current[0] === lastTranscript) {
+        return current;
+      }
+
+      return [lastTranscript, ...current].slice(0, 6);
+    });
+  }, [lastTranscript]);
+
+  const liveTranscript = useMemo(() => {
+    return [finalTranscript, interimTranscript].filter(Boolean).join(' ').trim();
+  }, [finalTranscript, interimTranscript]);
+
+  const micDisabled = support === 'unsupported' || status === 'processing';
 
   return (
     <ScreenContainer
       title="Live Match"
-      subtitle="Scaffolded live console shell. Voice capture and parser come in later phases."
+      subtitle="Phase 3 live transcript flow. Hold the mic button, speak a short event phrase, then release to finalize the utterance."
       actions={
         <button
           type="button"
@@ -58,26 +115,116 @@ export function LiveMatchScreen() {
         </section>
 
         <section className="vs-card p-4">
-          <h2 className="text-sm font-semibold text-white">Voice control placeholder</h2>
-          <p className="mt-2 text-sm text-slate-300">
-            This button is intentionally inactive in Phase 1. Real press-talk-release
-            voice capture belongs to Phase 3.
-          </p>
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Hold-to-talk mic</h2>
+              <p className="mt-1 text-sm text-slate-300">
+                This phase captures live transcript only. Parser-to-card conversion comes next.
+              </p>
+            </div>
+            <span className="vs-badge">{support}</span>
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 text-sm text-slate-300">
+            <div className="rounded-xl border border-white/10 bg-black/10 p-3">
+              <p className="text-slate-400">Mic permission</p>
+              <p className="mt-1 font-medium text-slate-100">{permission}</p>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-black/10 p-3">
+              <p className="text-slate-400">Capture state</p>
+              <p className="mt-1 font-medium text-slate-100">{status}</p>
+            </div>
+          </div>
 
           <button
             type="button"
-            className="mt-4 flex h-28 w-full items-center justify-center rounded-2xl border border-sky-400/30 bg-sky-500/10 text-lg font-semibold text-sky-200"
+            className={`mt-4 flex h-28 w-full items-center justify-center rounded-2xl border text-lg font-semibold transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 ${getMicButtonTone(
+              status,
+            )}`}
+            style={{ touchAction: 'none' }}
+            disabled={micDisabled}
+            onPointerDown={() => {
+              if (error) {
+                clearError();
+              }
+              void startListening();
+            }}
+            onPointerUp={stopListening}
+            onPointerCancel={stopListening}
+            onPointerLeave={() => {
+              if (status === 'listening') {
+                stopListening();
+              }
+            }}
           >
-            Press and Hold
+            {getMicButtonLabel(status)}
           </button>
+
+          {error ? (
+            <div className="mt-4 rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-sm text-rose-100">
+              {error}
+            </div>
+          ) : null}
         </section>
 
         <section className="vs-card p-4">
-          <h2 className="mb-3 text-sm font-semibold text-white">Mock card stack</h2>
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold text-white">Live transcript</h2>
+            <span className="text-xs text-slate-400">Release finalizes</span>
+          </div>
+
+          <div className="mt-3 min-h-24 rounded-2xl border border-white/10 bg-black/10 p-4 text-sm text-slate-200">
+            {liveTranscript ? (
+              <p className="break-words">{liveTranscript}</p>
+            ) : (
+              <p className="text-slate-400">
+                Hold the button and say a short phrase like “pass red 11” or “shot blue 10”.
+              </p>
+            )}
+          </div>
+
+          <div className="mt-3 grid gap-3 text-sm text-slate-300">
+            <div className="rounded-xl border border-white/10 bg-black/10 p-3">
+              <p className="text-xs uppercase tracking-wide text-slate-400">Final chunk</p>
+              <p className="mt-1 break-words text-slate-100">{finalTranscript || '—'}</p>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-black/10 p-3">
+              <p className="text-xs uppercase tracking-wide text-slate-400">Interim chunk</p>
+              <p className="mt-1 break-words text-slate-100">{interimTranscript || '—'}</p>
+            </div>
+          </div>
+        </section>
+
+        <section className="vs-card p-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold text-white">Recent utterances</h2>
+            <span className="text-xs text-slate-400">Phase 3 transcript log</span>
+          </div>
+
+          {transcriptHistory.length ? (
+            <div className="mt-3 space-y-2">
+              {transcriptHistory.map((entry, index) => (
+                <div
+                  key={`${entry}_${index}`}
+                  className="rounded-xl border border-white/10 bg-black/10 p-3 text-sm text-slate-200"
+                >
+                  {entry}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="mt-3 rounded-xl border border-dashed border-white/15 p-4 text-sm text-slate-400">
+              No finalized utterances yet.
+            </div>
+          )}
+        </section>
+
+        <section className="vs-card p-4">
+          <h2 className="mb-3 text-sm font-semibold text-white">Current card stack</h2>
           <EventCardList
             cards={cards}
             roster={roster}
-            emptyText="No seeded cards yet. Load mock data from setup first."
+            emptyText="No cards yet. Phase 4 will turn finalized utterances into draft cards."
           />
         </section>
 
