@@ -131,7 +131,7 @@ async function fetchTempToken(): Promise<string> {
   const endpoint = import.meta.env.VITE_DEEPGRAM_TEMP_TOKEN_ENDPOINT;
 
   if (!endpoint) {
-    throw new Error('Missing VITE_DEEPGRAM_TEMP_TOKEN_ENDPOINT. Add the token helper endpoint first.');
+    throw new Error('Missing VITE_DEEPGRAM_TEMP_TOKEN_ENDPOINT.');
   }
 
   const response = await fetch(endpoint, {
@@ -140,15 +140,23 @@ async function fetchTempToken(): Promise<string> {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      ttl_seconds: 120,
+      ttl_seconds: 30,
     }),
   });
 
-  if (!response.ok) {
-    throw new Error(`Token endpoint failed with status ${response.status}.`);
+  const text = await response.text();
+  let data: { access_token?: string; token?: string; error?: string } = {};
+
+  try {
+    data = JSON.parse(text) as typeof data;
+  } catch {
+    // keep raw text fallback below
   }
 
-  const data = (await response.json()) as { access_token?: string; token?: string };
+  if (!response.ok) {
+    throw new Error(data.error || text || `Token endpoint failed with status ${response.status}.`);
+  }
+
   const token = data.access_token ?? data.token;
 
   if (!token) {
@@ -163,6 +171,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
   const streamRef = useRef<MediaStream | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const finalizeRequestedRef = useRef(false);
+  const closeSentRef = useRef(false);
   const lastTranscriptRef = useRef('');
   const liveFinalRef = useRef('');
   const liveInterimRef = useRef('');
@@ -246,11 +255,25 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     destroySocket();
     destroyStream();
     finalizeRequestedRef.current = false;
+    closeSentRef.current = false;
   }, [destroyRecorder, destroySocket, destroyStream, resetLiveTranscript]);
 
   const clearError = useCallback(() => {
     setError(null);
     setStatus('idle');
+  }, []);
+
+  const sendCloseStream = useCallback(() => {
+    if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    if (closeSentRef.current) {
+      return;
+    }
+
+    closeSentRef.current = true;
+    socketRef.current.send(JSON.stringify({ type: 'CloseStream' }));
   }, []);
 
   const startListening = useCallback(async () => {
@@ -270,9 +293,11 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     setIsHolding(true);
     resetLiveTranscript();
     finalizeRequestedRef.current = false;
+    closeSentRef.current = false;
 
     try {
-      const token = await fetchTempToken();
+      const jwt = await fetchTempToken();
+
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -289,7 +314,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
       streamRef.current = stream;
       setPermission('granted');
 
-      const socket = new WebSocket(buildDeepgramUrl(keytermPreview), ['token', token]);
+      const socket = new WebSocket(buildDeepgramUrl(keytermPreview), ['bearer', jwt]);
       socketRef.current = socket;
       socket.binaryType = 'arraybuffer';
 
@@ -305,10 +330,12 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
         setStatus('listening');
 
         recorder.ondataavailable = async (event) => {
-          if (!event.data || event.data.size === 0 || !socketRef.current) return;
-          if (socketRef.current.readyState !== WebSocket.OPEN) return;
+          if (!event.data || event.data.size === 0) return;
+          if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) return;
 
           const chunk = await event.data.arrayBuffer();
+          if (chunk.byteLength === 0) return;
+
           socketRef.current.send(chunk);
         };
 
@@ -345,27 +372,29 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
             message.channel?.alternatives?.[0]?.transcript ?? '',
           );
 
-          if (!transcript) return;
-
-          if (message.is_final) {
-            const merged = normalizeTranscript(`${liveFinalRef.current} ${transcript}`);
-            liveFinalRef.current = merged;
-            setFinalTranscript(merged);
-            liveInterimRef.current = '';
-            setInterimTranscript('');
-          } else {
-            liveInterimRef.current = transcript;
-            setInterimTranscript(transcript);
+          if (transcript) {
+            if (message.is_final) {
+              const merged = normalizeTranscript(`${liveFinalRef.current} ${transcript}`);
+              liveFinalRef.current = merged;
+              setFinalTranscript(merged);
+              liveInterimRef.current = '';
+              setInterimTranscript('');
+            } else {
+              liveInterimRef.current = transcript;
+              setInterimTranscript(transcript);
+            }
           }
 
           if (message.speech_final && finalizeRequestedRef.current) {
-            socket.close();
+            sendCloseStream();
           }
+
           return;
         }
 
         if (message.type === 'UtteranceEnd' && finalizeRequestedRef.current) {
-          socket.close();
+          sendCloseStream();
+          return;
         }
 
         if (message.type === 'Error') {
@@ -410,6 +439,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     finishSession,
     keytermPreview,
     resetLiveTranscript,
+    sendCloseStream,
     status,
     support,
   ]);
