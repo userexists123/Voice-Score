@@ -1,54 +1,27 @@
-// src/hooks/useHoldToTalk.ts
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Player } from '../types';
 
 type SpeechSupportStatus = 'supported' | 'unsupported';
 type MicPermissionState = 'idle' | 'requesting' | 'granted' | 'denied';
-type CaptureStatus = 'idle' | 'listening' | 'processing' | 'error';
+type CaptureStatus = 'idle' | 'connecting' | 'listening' | 'processing' | 'error';
 
-type BrowserSpeechRecognitionAlternative = {
-  transcript: string;
-  confidence?: number;
-};
-
-type BrowserSpeechRecognitionResult = {
-  isFinal: boolean;
-  length: number;
-  [index: number]: BrowserSpeechRecognitionAlternative;
-};
-
-type BrowserSpeechRecognitionResultList = {
-  length: number;
-  [index: number]: BrowserSpeechRecognitionResult;
-};
-
-type BrowserSpeechRecognitionEvent = Event & {
-  resultIndex: number;
-  results: BrowserSpeechRecognitionResultList;
-};
-
-type BrowserSpeechRecognitionErrorEvent = Event & {
+type DeepgramMessage = {
+  type?: string;
   error?: string;
-  message?: string;
+  channel?: {
+    alternatives?: Array<{
+      transcript?: string;
+      confidence?: number;
+    }>;
+  };
+  is_final?: boolean;
+  speech_final?: boolean;
 };
 
-type BrowserSpeechRecognition = {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  maxAlternatives: number;
-  onstart: ((event: Event) => void) | null;
-  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
-  onerror: ((event: BrowserSpeechRecognitionErrorEvent) => void) | null;
-  onend: ((event: Event) => void) | null;
-  start: () => void;
-  stop: () => void;
-};
-
-type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
-
-type SpeechWindow = Window & {
-  SpeechRecognition?: BrowserSpeechRecognitionConstructor;
-  webkitSpeechRecognition?: BrowserSpeechRecognitionConstructor;
+type UseHoldToTalkOptions = {
+  roster: Player[];
+  teamRedName?: string;
+  teamBlueName?: string;
 };
 
 export interface HoldToTalkState {
@@ -60,24 +33,140 @@ export interface HoldToTalkState {
   finalTranscript: string;
   lastTranscript: string;
   error: string | null;
-}
-
-function getSpeechRecognitionConstructor(): BrowserSpeechRecognitionConstructor | null {
-  if (typeof window === 'undefined') return null;
-
-  const speechWindow = window as SpeechWindow;
-  return speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition ?? null;
+  engineLabel: string;
+  keytermPreview: string[];
 }
 
 function normalizeTranscript(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-export function useHoldToTalk() {
-  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
-  const isMountedRef = useRef(true);
-  const interimTranscriptRef = useRef('');
-  const finalTranscriptRef = useRef('');
+function getPreferredMimeType(): string {
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+
+  for (const candidate of candidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(candidate)) {
+      return candidate;
+    }
+  }
+
+  return '';
+}
+
+function uniqTerms(values: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const raw of values) {
+    const value = raw.trim().toLowerCase();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    result.push(value);
+  }
+
+  return result;
+}
+
+function buildKeyterms(options: UseHoldToTalkOptions): string[] {
+  const rosterTerms = options.roster.flatMap((player) => {
+    const splitName = player.playerName
+      .split(/\s+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+
+    return [
+      player.playerName,
+      player.jerseyNo,
+      ...splitName,
+      ...player.aliases,
+      player.position,
+    ];
+  });
+
+  return uniqTerms([
+    'red',
+    'blue',
+    options.teamRedName ?? '',
+    options.teamBlueName ?? '',
+    'pass',
+    'pass received',
+    'pass failed',
+    'shot',
+    'on target',
+    'goal',
+    'assist',
+    'save',
+    'keeper',
+    'dribble',
+    'successful',
+    'recovery',
+    'yellow',
+    'red card',
+    ...rosterTerms,
+  ]).slice(0, 100);
+}
+
+function buildDeepgramUrl(keyterms: string[]): string {
+  const baseUrl = import.meta.env.VITE_DEEPGRAM_WS_URL || 'wss://api.deepgram.com/v1/listen';
+  const params = new URLSearchParams({
+    model: import.meta.env.VITE_DEEPGRAM_MODEL || 'nova-3',
+    interim_results: 'true',
+    endpointing: import.meta.env.VITE_DEEPGRAM_ENDPOINTING_MS || '300',
+    utterance_end_ms: import.meta.env.VITE_DEEPGRAM_UTTERANCE_END_MS || '1000',
+    smart_format: 'true',
+    numerals: 'true',
+    punctuate: 'false',
+    vad_events: 'true',
+    language: import.meta.env.VITE_DEEPGRAM_LANGUAGE || 'en',
+  });
+
+  for (const term of keyterms) {
+    params.append('keyterm', term);
+  }
+
+  return `${baseUrl}?${params.toString()}`;
+}
+
+async function fetchTempToken(): Promise<string> {
+  const endpoint = import.meta.env.VITE_DEEPGRAM_TEMP_TOKEN_ENDPOINT;
+
+  if (!endpoint) {
+    throw new Error('Missing VITE_DEEPGRAM_TEMP_TOKEN_ENDPOINT. Add the token helper endpoint first.');
+  }
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      ttl_seconds: 120,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Token endpoint failed with status ${response.status}.`);
+  }
+
+  const data = (await response.json()) as { access_token?: string; token?: string };
+  const token = data.access_token ?? data.token;
+
+  if (!token) {
+    throw new Error('Token endpoint did not return an access token.');
+  }
+
+  return token;
+}
+
+export function useHoldToTalk(options: UseHoldToTalkOptions) {
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const socketRef = useRef<WebSocket | null>(null);
+  const finalizeRequestedRef = useRef(false);
+  const lastTranscriptRef = useRef('');
+  const liveFinalRef = useRef('');
+  const liveInterimRef = useRef('');
+  const mountedRef = useRef(true);
 
   const [permission, setPermission] = useState<MicPermissionState>('idle');
   const [status, setStatus] = useState<CaptureStatus>('idle');
@@ -88,169 +177,269 @@ export function useHoldToTalk() {
   const [error, setError] = useState<string | null>(null);
 
   const support = useMemo<SpeechSupportStatus>(() => {
-    return getSpeechRecognitionConstructor() ? 'supported' : 'unsupported';
+    if (typeof window === 'undefined') return 'unsupported';
+    return typeof MediaRecorder !== 'undefined' && typeof WebSocket !== 'undefined'
+      ? 'supported'
+      : 'unsupported';
   }, []);
+
+  const keytermPreview = useMemo(() => buildKeyterms(options), [options]);
 
   const resetLiveTranscript = useCallback(() => {
-    interimTranscriptRef.current = '';
-    finalTranscriptRef.current = '';
-    setInterimTranscript('');
+    liveFinalRef.current = '';
+    liveInterimRef.current = '';
     setFinalTranscript('');
+    setInterimTranscript('');
   }, []);
 
-  const cleanupRecognition = useCallback(() => {
-    if (!recognitionRef.current) return;
-
-    recognitionRef.current.onstart = null;
-    recognitionRef.current.onresult = null;
-    recognitionRef.current.onerror = null;
-    recognitionRef.current.onend = null;
-    recognitionRef.current = null;
+  const destroyStream = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
   }, []);
 
-  const stopListening = useCallback(() => {
-    setIsHolding(false);
+  const destroySocket = useCallback(() => {
+    if (socketRef.current) {
+      socketRef.current.onopen = null;
+      socketRef.current.onmessage = null;
+      socketRef.current.onerror = null;
+      socketRef.current.onclose = null;
 
-    if (!recognitionRef.current) {
-      setStatus((current) => (current === 'processing' ? 'idle' : current));
-      return;
+      if (
+        socketRef.current.readyState === WebSocket.OPEN ||
+        socketRef.current.readyState === WebSocket.CONNECTING
+      ) {
+        socketRef.current.close();
+      }
+
+      socketRef.current = null;
     }
-
-    setStatus('processing');
-    recognitionRef.current.stop();
   }, []);
 
-  const startListening = useCallback(async () => {
-    const RecognitionCtor = getSpeechRecognitionConstructor();
+  const destroyRecorder = useCallback(() => {
+    if (recorderRef.current) {
+      recorderRef.current.ondataavailable = null;
+      recorderRef.current.onstop = null;
+      recorderRef.current.onerror = null;
 
-    if (!RecognitionCtor) {
-      setError('This browser does not support live speech recognition for Phase 3.');
-      setStatus('error');
-      setPermission('idle');
-      return;
+      if (recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop();
+      }
+
+      recorderRef.current = null;
+    }
+  }, []);
+
+  const finishSession = useCallback(() => {
+    const completed = normalizeTranscript(`${liveFinalRef.current} ${liveInterimRef.current}`);
+
+    if (completed && completed !== lastTranscriptRef.current) {
+      lastTranscriptRef.current = completed;
+      setLastTranscript(completed);
     }
 
-    if (recognitionRef.current || status === 'listening' || status === 'processing') {
-      return;
-    }
-
-    setError(null);
-    setIsHolding(true);
-    setPermission('requesting');
-    setStatus('idle');
     resetLiveTranscript();
-
-    try {
-      if (navigator.mediaDevices?.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((track) => track.stop());
-      }
-      setPermission('granted');
-    } catch {
-      setPermission('denied');
-      setStatus('error');
-      setIsHolding(false);
-      setError('Microphone permission was denied. Allow mic access and try again.');
-      return;
-    }
-
-    const recognition = new RecognitionCtor();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = 'en-US';
-    recognition.maxAlternatives = 1;
-
-    recognition.onstart = () => {
-      if (!isMountedRef.current) return;
-      setStatus('listening');
-    };
-
-    recognition.onresult = (event) => {
-      if (!isMountedRef.current) return;
-
-      let nextInterim = '';
-      let nextFinal = '';
-
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        const result = event.results[index];
-        const transcript = normalizeTranscript(result[0]?.transcript ?? '');
-
-        if (!transcript) continue;
-
-        if (result.isFinal) {
-          nextFinal = `${nextFinal} ${transcript}`.trim();
-        } else {
-          nextInterim = `${nextInterim} ${transcript}`.trim();
-        }
-      }
-
-      if (nextFinal) {
-        const mergedFinal = normalizeTranscript(`${finalTranscriptRef.current} ${nextFinal}`);
-        finalTranscriptRef.current = mergedFinal;
-        setFinalTranscript(mergedFinal);
-      }
-
-      interimTranscriptRef.current = nextInterim;
-      setInterimTranscript(nextInterim);
-    };
-
-    recognition.onerror = (event) => {
-      if (!isMountedRef.current) return;
-
-      const code = event.error ?? 'unknown';
-
-      if (code === 'not-allowed' || code === 'service-not-allowed') {
-        setPermission('denied');
-        setError('Microphone permission was denied. Allow mic access and try again.');
-      } else if (code === 'no-speech') {
-        setError('No speech was detected. Hold the button and speak closer to the mic.');
-      } else if (code === 'audio-capture') {
-        setError('No microphone input was available. Check the device mic and try again.');
-      } else {
-        setError(`Speech recognition error: ${code}.`);
-      }
-
-      setStatus('error');
-      setIsHolding(false);
-    };
-
-    recognition.onend = () => {
-      if (!isMountedRef.current) return;
-
-      const completedTranscript = normalizeTranscript(
-        `${finalTranscriptRef.current} ${interimTranscriptRef.current}`,
-      );
-
-      if (completedTranscript) {
-        setLastTranscript(completedTranscript);
-      }
-
-      resetLiveTranscript();
-      setStatus((current) => (current === 'error' ? 'error' : 'idle'));
-      setIsHolding(false);
-      cleanupRecognition();
-    };
-
-    recognitionRef.current = recognition;
-    recognition.start();
-  }, [cleanupRecognition, resetLiveTranscript, status]);
+    setIsHolding(false);
+    setStatus((current) => (current === 'error' ? 'error' : 'idle'));
+    destroyRecorder();
+    destroySocket();
+    destroyStream();
+    finalizeRequestedRef.current = false;
+  }, [destroyRecorder, destroySocket, destroyStream, resetLiveTranscript]);
 
   const clearError = useCallback(() => {
     setError(null);
     setStatus('idle');
   }, []);
 
-  useEffect(() => {
-    return () => {
-      isMountedRef.current = false;
+  const startListening = useCallback(async () => {
+    if (support === 'unsupported') {
+      setStatus('error');
+      setError('This browser does not support MediaRecorder or WebSocket streaming.');
+      return;
+    }
 
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
+    if (status === 'connecting' || status === 'listening' || status === 'processing') {
+      return;
+    }
+
+    setError(null);
+    setPermission('requesting');
+    setStatus('connecting');
+    setIsHolding(true);
+    resetLiveTranscript();
+    finalizeRequestedRef.current = false;
+
+    try {
+      const token = await fetchTempToken();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
       }
 
-      cleanupRecognition();
+      streamRef.current = stream;
+      setPermission('granted');
+
+      const socket = new WebSocket(buildDeepgramUrl(keytermPreview), ['token', token]);
+      socketRef.current = socket;
+      socket.binaryType = 'arraybuffer';
+
+      socket.onopen = () => {
+        if (!mountedRef.current) return;
+
+        const mimeType = getPreferredMimeType();
+        const recorder = mimeType
+          ? new MediaRecorder(stream, { mimeType })
+          : new MediaRecorder(stream);
+
+        recorderRef.current = recorder;
+        setStatus('listening');
+
+        recorder.ondataavailable = async (event) => {
+          if (!event.data || event.data.size === 0 || !socketRef.current) return;
+          if (socketRef.current.readyState !== WebSocket.OPEN) return;
+
+          const chunk = await event.data.arrayBuffer();
+          socketRef.current.send(chunk);
+        };
+
+        recorder.onerror = () => {
+          if (!mountedRef.current) return;
+          setError('Microphone capture failed while recording.');
+          setStatus('error');
+          setIsHolding(false);
+        };
+
+        recorder.onstop = () => {
+          if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) {
+            finishSession();
+            return;
+          }
+
+          setStatus((current) => (current === 'error' ? 'error' : 'processing'));
+          socketRef.current.send(JSON.stringify({ type: 'Finalize' }));
+        };
+
+        recorder.start(250);
+      };
+
+      socket.onmessage = (event) => {
+        if (!mountedRef.current) return;
+
+        const raw = typeof event.data === 'string' ? event.data : '';
+        if (!raw) return;
+
+        const message = JSON.parse(raw) as DeepgramMessage;
+
+        if (message.type === 'Results') {
+          const transcript = normalizeTranscript(
+            message.channel?.alternatives?.[0]?.transcript ?? '',
+          );
+
+          if (!transcript) return;
+
+          if (message.is_final) {
+            const merged = normalizeTranscript(`${liveFinalRef.current} ${transcript}`);
+            liveFinalRef.current = merged;
+            setFinalTranscript(merged);
+            liveInterimRef.current = '';
+            setInterimTranscript('');
+          } else {
+            liveInterimRef.current = transcript;
+            setInterimTranscript(transcript);
+          }
+
+          if (message.speech_final && finalizeRequestedRef.current) {
+            socket.close();
+          }
+          return;
+        }
+
+        if (message.type === 'UtteranceEnd' && finalizeRequestedRef.current) {
+          socket.close();
+        }
+
+        if (message.type === 'Error') {
+          setError(message.error || 'Deepgram returned an error.');
+          setStatus('error');
+          setIsHolding(false);
+        }
+      };
+
+      socket.onerror = () => {
+        if (!mountedRef.current) return;
+        setError('Deepgram websocket connection failed. Check the token helper and network.');
+        setStatus('error');
+        setIsHolding(false);
+      };
+
+      socket.onclose = () => {
+        if (!mountedRef.current) return;
+        finishSession();
+      };
+    } catch (caughtError) {
+      const message =
+        caughtError instanceof Error
+          ? caughtError.message
+          : 'Could not start Deepgram live transcription.';
+
+      if (/permission|denied|notallowed/i.test(message)) {
+        setPermission('denied');
+      }
+
+      setError(message);
+      setStatus('error');
+      setIsHolding(false);
+      destroyRecorder();
+      destroySocket();
+      destroyStream();
+    }
+  }, [
+    destroyRecorder,
+    destroySocket,
+    destroyStream,
+    finishSession,
+    keytermPreview,
+    resetLiveTranscript,
+    status,
+    support,
+  ]);
+
+  const stopListening = useCallback(() => {
+    setIsHolding(false);
+    finalizeRequestedRef.current = true;
+
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+      return;
+    }
+
+    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
+      setStatus('processing');
+      socketRef.current.send(JSON.stringify({ type: 'Finalize' }));
+      return;
+    }
+
+    finishSession();
+  }, [finishSession]);
+
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+      destroyRecorder();
+      destroySocket();
+      destroyStream();
     };
-  }, [cleanupRecognition]);
+  }, [destroyRecorder, destroySocket, destroyStream]);
 
   const state: HoldToTalkState = {
     support,
@@ -261,6 +450,8 @@ export function useHoldToTalk() {
     finalTranscript,
     lastTranscript,
     error,
+    engineLabel: 'Deepgram live STT',
+    keytermPreview,
   };
 
   return {

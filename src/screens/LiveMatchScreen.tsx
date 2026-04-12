@@ -1,4 +1,3 @@
-// src/screens/LiveMatchScreen.tsx
 import { motion } from 'framer-motion';
 import { useEffect, useMemo, useState } from 'react';
 import { EventCardList } from '../components/EventCardList';
@@ -7,7 +6,13 @@ import { SummaryStrip } from '../components/SummaryStrip';
 import { useHoldToTalk } from '../hooks/useHoldToTalk';
 import { useAppState } from '../state/AppStateContext';
 
-function getMicButtonTone(status: 'idle' | 'listening' | 'processing' | 'error') {
+function getMicButtonTone(
+  status: 'idle' | 'connecting' | 'listening' | 'processing' | 'error',
+) {
+  if (status === 'connecting') {
+    return 'border-violet-400/40 bg-violet-500/15 text-violet-100';
+  }
+
   if (status === 'listening') {
     return 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100 shadow-lg shadow-emerald-950/40';
   }
@@ -23,7 +28,10 @@ function getMicButtonTone(status: 'idle' | 'listening' | 'processing' | 'error')
   return 'border-sky-400/30 bg-sky-500/10 text-sky-200';
 }
 
-function getMicButtonLabel(status: 'idle' | 'listening' | 'processing' | 'error') {
+function getMicButtonLabel(
+  status: 'idle' | 'connecting' | 'listening' | 'processing' | 'error',
+) {
+  if (status === 'connecting') return 'Connecting to Deepgram...';
   if (status === 'listening') return 'Listening... release to finalize';
   if (status === 'processing') return 'Finalizing transcript...';
   if (status === 'error') return 'Tap again after fixing the error';
@@ -41,10 +49,16 @@ export function LiveMatchScreen() {
     finalTranscript,
     lastTranscript,
     error,
+    engineLabel,
+    keytermPreview,
     startListening,
     stopListening,
     clearError,
-  } = useHoldToTalk();
+  } = useHoldToTalk({
+    roster,
+    teamRedName: matchConfig.teamRedName,
+    teamBlueName: matchConfig.teamBlueName,
+  });
   const [transcriptHistory, setTranscriptHistory] = useState<string[]>([]);
 
   useEffect(() => {
@@ -63,12 +77,13 @@ export function LiveMatchScreen() {
     return [finalTranscript, interimTranscript].filter(Boolean).join(' ').trim();
   }, [finalTranscript, interimTranscript]);
 
-  const micDisabled = support === 'unsupported' || status === 'processing';
+  const micDisabled =
+    support === 'unsupported' || status === 'processing' || status === 'connecting';
 
   return (
     <ScreenContainer
       title="Live Match"
-      subtitle="Phase 3 live transcript flow. Hold the mic button, speak a short event phrase, then release to finalize the utterance."
+      subtitle="Phase 3B live transcript flow with Deepgram streaming STT, roster-aware keyterms, and release-to-finalize behavior."
       actions={
         <button
           type="button"
@@ -119,7 +134,7 @@ export function LiveMatchScreen() {
             <div>
               <h2 className="text-sm font-semibold text-white">Hold-to-talk mic</h2>
               <p className="mt-1 text-sm text-slate-300">
-                This phase captures live transcript only. Parser-to-card conversion comes next.
+                Live streaming now goes through Deepgram instead of the browser speech engine.
               </p>
             </div>
             <span className="vs-badge">{support}</span>
@@ -133,6 +148,10 @@ export function LiveMatchScreen() {
             <div className="rounded-xl border border-white/10 bg-black/10 p-3">
               <p className="text-slate-400">Capture state</p>
               <p className="mt-1 font-medium text-slate-100">{status}</p>
+            </div>
+            <div className="col-span-2 rounded-xl border border-white/10 bg-black/10 p-3">
+              <p className="text-slate-400">Transcript engine</p>
+              <p className="mt-1 font-medium text-slate-100">{engineLabel}</p>
             </div>
           </div>
 
@@ -197,8 +216,27 @@ export function LiveMatchScreen() {
 
         <section className="vs-card p-4">
           <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold text-white">Recognition bias terms</h2>
+            <span className="text-xs text-slate-400">Roster + football vocabulary</span>
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-2">
+            {keytermPreview.length ? (
+              keytermPreview.slice(0, 24).map((term) => (
+                <span key={term} className="vs-badge text-xs">
+                  {term}
+                </span>
+              ))
+            ) : (
+              <p className="text-sm text-slate-400">No keyterms loaded yet.</p>
+            )}
+          </div>
+        </section>
+
+        <section className="vs-card p-4">
+          <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-white">Recent utterances</h2>
-            <span className="text-xs text-slate-400">Phase 3 transcript log</span>
+            <span className="text-xs text-slate-400">Phase 3B transcript log</span>
           </div>
 
           {transcriptHistory.length ? (
