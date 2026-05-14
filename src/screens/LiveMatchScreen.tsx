@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type PointerEvent } from 'react';
 import { EventCardList } from '../components/EventCardList';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { SummaryStrip } from '../components/SummaryStrip';
@@ -9,21 +9,18 @@ import type { FinalizedUtterance, RecognitionCertainty } from '../types';
 
 function getMicButtonTone(
   status: 'idle' | 'connecting' | 'listening' | 'processing' | 'error',
+  sessionReady: boolean,
 ) {
-  if (status === 'connecting') {
-    return 'border-violet-400/40 bg-violet-500/15 text-violet-100';
+  if (status === 'error') {
+    return 'border-rose-400/40 bg-rose-500/15 text-rose-100';
   }
 
   if (status === 'listening') {
     return 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100 shadow-lg shadow-emerald-950/40';
   }
 
-  if (status === 'processing') {
-    return 'border-amber-400/40 bg-amber-500/15 text-amber-100';
-  }
-
-  if (status === 'error') {
-    return 'border-rose-400/40 bg-rose-500/15 text-rose-100';
+  if (!sessionReady || status === 'connecting') {
+    return 'border-violet-400/40 bg-violet-500/15 text-violet-100';
   }
 
   return 'border-sky-400/30 bg-sky-500/10 text-sky-200';
@@ -31,12 +28,12 @@ function getMicButtonTone(
 
 function getMicButtonLabel(
   status: 'idle' | 'connecting' | 'listening' | 'processing' | 'error',
+  sessionReady: boolean,
 ) {
-  if (status === 'connecting') return 'Connecting... keep holding';
-  if (status === 'listening') return 'Recording... speak now';
-  if (status === 'processing') return 'Processing after release...';
   if (status === 'error') return 'Tap again after fixing the error';
-  return 'Press and hold';
+  if (!sessionReady || status === 'connecting') return 'Warming mic...';
+  if (status === 'listening') return 'Recording... speak now';
+  return 'Hold to talk • mic ready';
 }
 
 function certaintyTone(certainty: RecognitionCertainty) {
@@ -62,6 +59,8 @@ export function LiveMatchScreen() {
     support,
     permission,
     status,
+    isRefining,
+    sessionReady,
     interimTranscript,
     finalTranscript,
     lastTranscript,
@@ -77,17 +76,24 @@ export function LiveMatchScreen() {
     teamRedName: matchConfig.teamRedName,
     teamBlueName: matchConfig.teamBlueName,
   });
+
   const [transcriptHistory, setTranscriptHistory] = useState<FinalizedUtterance[]>([]);
 
   useEffect(() => {
     if (!lastUtterance) return;
 
     setTranscriptHistory((current) => {
-      if (current[0]?.finalizedAt === lastUtterance.finalizedAt) {
-        return current;
+      const existingIndex = current.findIndex(
+        (entry) => entry.utteranceId === lastUtterance.utteranceId,
+      );
+
+      if (existingIndex === -1) {
+        return [lastUtterance, ...current].slice(0, 8);
       }
 
-      return [lastUtterance, ...current].slice(0, 6);
+      const next = [...current];
+      next[existingIndex] = lastUtterance;
+      return next;
     });
   }, [lastUtterance]);
 
@@ -95,10 +101,9 @@ export function LiveMatchScreen() {
     return [finalTranscript, interimTranscript].filter(Boolean).join(' ').trim();
   }, [finalTranscript, interimTranscript]);
 
-  const micDisabled =
-    support === 'unsupported' || status === 'processing' || status === 'connecting';
+  const micDisabled = support === 'unsupported' || status === 'error' || !sessionReady;
 
-  const handleHoldStart = (event: React.PointerEvent<HTMLButtonElement>) => {
+  const handleHoldStart = (event: PointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
 
     if (error) {
@@ -108,7 +113,7 @@ export function LiveMatchScreen() {
     void startListening();
   };
 
-  const handleHoldEnd = (event: React.PointerEvent<HTMLButtonElement>) => {
+  const handleHoldEnd = (event: PointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
     stopListening();
   };
@@ -116,7 +121,7 @@ export function LiveMatchScreen() {
   return (
     <ScreenContainer
       title="Live Match"
-      subtitle="Hold the button. Start speaking when it turns green and says ‘Recording... speak now’. Release to commit the command."
+      subtitle="The mic session warms once on entry. Each release commits immediately, then background refinement quietly improves the command."
       actions={
         <button
           type="button"
@@ -167,7 +172,7 @@ export function LiveMatchScreen() {
             <div>
               <h2 className="text-sm font-semibold text-white">Hold-to-talk mic</h2>
               <p className="mt-1 text-sm text-slate-300">
-                Press and keep holding. Wait for the green state, then speak. Release to process the final command.
+                Press only when the button says mic ready. Release commits instantly; refinement continues in the background.
               </p>
             </div>
             <span className="vs-badge">{support}</span>
@@ -180,7 +185,9 @@ export function LiveMatchScreen() {
             </div>
             <div className="rounded-xl border border-white/10 bg-black/10 p-3">
               <p className="text-slate-400">Capture state</p>
-              <p className="mt-1 font-medium text-slate-100">{status}</p>
+              <p className="mt-1 font-medium text-slate-100">
+                {sessionReady ? status : 'connecting'}
+              </p>
             </div>
             <div className="col-span-2 rounded-xl border border-white/10 bg-black/10 p-3">
               <p className="text-slate-400">Transcript engine</p>
@@ -192,6 +199,7 @@ export function LiveMatchScreen() {
             type="button"
             className={`mt-4 flex h-28 w-full items-center justify-center rounded-2xl border text-lg font-semibold transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 ${getMicButtonTone(
               status,
+              sessionReady,
             )}`}
             style={{
               touchAction: 'none',
@@ -215,13 +223,18 @@ export function LiveMatchScreen() {
             onMouseDown={(event) => event.preventDefault()}
           >
             <span className="pointer-events-none select-none">
-              {getMicButtonLabel(status)}
+              {getMicButtonLabel(status, sessionReady)}
             </span>
           </button>
 
-          <p className="mt-3 text-center text-xs text-slate-400">
-            Speak only after the button turns green and says “Recording... speak now”.
-          </p>
+          <div className="mt-3 flex items-center justify-between text-xs text-slate-400">
+            <span>
+              {sessionReady
+                ? 'Mic is warm. Press and speak immediately.'
+                : 'Preparing mic and Deepgram session...'}
+            </span>
+            {isRefining ? <span>Refining previous command...</span> : null}
+          </div>
 
           {error ? (
             <div className="mt-4 rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-sm text-rose-100">
@@ -233,7 +246,7 @@ export function LiveMatchScreen() {
         <section className="vs-card p-4">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-white">Live transcript</h2>
-            <span className="text-xs text-slate-400">Streaming preview only</span>
+            <span className="text-xs text-slate-400">Immediate preview</span>
           </div>
 
           <div className="mt-3 min-h-24 rounded-2xl border border-white/10 bg-black/10 p-4 text-sm text-slate-200">
@@ -241,7 +254,7 @@ export function LiveMatchScreen() {
               <p className="break-words">{liveTranscript}</p>
             ) : (
               <p className="text-slate-400">
-                Hold the button, wait for the green state, then say a short phrase like “pass red 11”.
+                Wait for mic ready, then hold and speak a short phrase like “pass red 11”.
               </p>
             )}
           </div>
@@ -261,7 +274,9 @@ export function LiveMatchScreen() {
         <section className="vs-card p-4">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-white">Committed command</h2>
-            <span className="text-xs text-slate-400">Second-pass refined output</span>
+            <span className="text-xs text-slate-400">
+              {lastUtterance?.isRefined ? 'Refined' : 'Instant provisional'}
+            </span>
           </div>
 
           <div className="mt-3 space-y-3">
@@ -273,7 +288,7 @@ export function LiveMatchScreen() {
             </div>
 
             <div className="rounded-xl border border-white/10 bg-black/10 p-3">
-              <p className="text-xs uppercase tracking-wide text-slate-400">Second-pass raw transcript</p>
+              <p className="text-xs uppercase tracking-wide text-slate-400">Best raw transcript</p>
               <p className="mt-1 break-words text-slate-100">
                 {lastUtterance?.finalTranscript || '—'}
               </p>
@@ -345,17 +360,22 @@ export function LiveMatchScreen() {
         <section className="vs-card p-4">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-white">Recent utterances</h2>
-            <span className="text-xs text-slate-400">Committed command log</span>
+            <span className="text-xs text-slate-400">Fast commit log</span>
           </div>
 
           {transcriptHistory.length ? (
             <div className="mt-3 space-y-2">
               {transcriptHistory.map((entry) => (
                 <div
-                  key={entry.finalizedAt}
+                  key={entry.utteranceId}
                   className="rounded-xl border border-white/10 bg-black/10 p-3 text-sm text-slate-200"
                 >
-                  <p className="font-medium text-slate-100">{getRecentEntryLabel(entry)}</p>
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="font-medium text-slate-100">{getRecentEntryLabel(entry)}</p>
+                    <span className="text-xs text-slate-400">
+                      {entry.isRefined ? 'refined' : 'provisional'}
+                    </span>
+                  </div>
                   <p className="mt-1 text-xs text-slate-400">
                     {entry.finalTranscript || entry.liveTranscript || '—'}
                   </p>

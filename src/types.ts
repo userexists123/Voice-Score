@@ -1,4 +1,3 @@
-// src/types.ts
 export type TeamCode = 'red' | 'blue';
 export type MatchStatus = 'setup' | 'live' | 'finished';
 export type EventCardStatus = 'draft' | 'confirmed' | 'rejected';
@@ -121,11 +120,13 @@ export interface CommandResolution {
 }
 
 export interface FinalizedUtterance {
+  utteranceId: string;
   liveTranscript: string;
   finalTranscript: string;
   resolution: CommandResolution | null;
   audioDurationMs: number | null;
   finalizedAt: string;
+  isRefined: boolean;
 }
 
 export type ScreenName = 'setup' | 'live' | 'report';
