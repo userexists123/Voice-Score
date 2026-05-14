@@ -178,28 +178,56 @@ async function fetchTempToken(): Promise<string> {
   return token;
 }
 
-function interleaveToMono(channelData: Float32Array[]): Float32Array {
-  if (channelData.length === 1) {
-    return channelData[0];
+function mergeFloat32Chunks(chunks: Float32Array[]): Float32Array {
+  const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const result = new Float32Array(totalLength);
+
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.length;
   }
 
-  const length = channelData[0].length;
-  const mono = new Float32Array(length);
-
-  for (let i = 0; i < length; i += 1) {
-    let sum = 0;
-    for (const channel of channelData) {
-      sum += channel[i] ?? 0;
-    }
-    mono[i] = sum / channelData.length;
-  }
-
-  return mono;
+  return result;
 }
 
-function encodeWav(samples: Float32Array, sampleRate: number): Blob {
-  const buffer = new ArrayBuffer(44 + samples.length * 2);
-  const view = new DataView(buffer);
+function downsampleBuffer(
+  buffer: Float32Array,
+  inputSampleRate: number,
+  outputSampleRate: number,
+): Float32Array {
+  if (outputSampleRate >= inputSampleRate) {
+    return buffer;
+  }
+
+  const sampleRateRatio = inputSampleRate / outputSampleRate;
+  const newLength = Math.round(buffer.length / sampleRateRatio);
+  const result = new Float32Array(newLength);
+
+  let offsetResult = 0;
+  let offsetBuffer = 0;
+
+  while (offsetResult < result.length) {
+    const nextOffsetBuffer = Math.round((offsetResult + 1) * sampleRateRatio);
+    let accum = 0;
+    let count = 0;
+
+    for (let i = offsetBuffer; i < nextOffsetBuffer && i < buffer.length; i += 1) {
+      accum += buffer[i];
+      count += 1;
+    }
+
+    result[offsetResult] = count > 0 ? accum / count : 0;
+    offsetResult += 1;
+    offsetBuffer = nextOffsetBuffer;
+  }
+
+  return result;
+}
+
+function encodePcmToWav(samples: Float32Array, sampleRate: number): Blob {
+  const wavBuffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(wavBuffer);
 
   function writeString(offset: number, value: string) {
     for (let i = 0; i < value.length; i += 1) {
@@ -228,31 +256,25 @@ function encodeWav(samples: Float32Array, sampleRate: number): Blob {
     offset += 2;
   }
 
-  return new Blob([buffer], { type: 'audio/wav' });
+  return new Blob([wavBuffer], { type: 'audio/wav' });
 }
 
-async function convertBlobToWav(blob: Blob): Promise<Blob> {
-  const AudioContextCtor = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-
-  if (!AudioContextCtor) {
-    return blob;
+function buildWavFromCapturedPcm(
+  chunks: Float32Array[],
+  inputSampleRate: number,
+  outputSampleRate = 16000,
+): Blob | null {
+  if (!chunks.length) {
+    return null;
   }
 
-  const audioContext = new AudioContextCtor();
-  try {
-    const arrayBuffer = await blob.arrayBuffer();
-    const decoded = await audioContext.decodeAudioData(arrayBuffer.slice(0));
-    const channelData: Float32Array[] = [];
-
-    for (let channel = 0; channel < decoded.numberOfChannels; channel += 1) {
-      channelData.push(decoded.getChannelData(channel));
-    }
-
-    const mono = interleaveToMono(channelData);
-    return encodeWav(mono, decoded.sampleRate);
-  } finally {
-    await audioContext.close().catch(() => undefined);
+  const merged = mergeFloat32Chunks(chunks);
+  if (!merged.length) {
+    return null;
   }
+
+  const downsampled = downsampleBuffer(merged, inputSampleRate, outputSampleRate);
+  return encodePcmToWav(downsampled, outputSampleRate);
 }
 
 async function runFinalPass(blob: Blob, keyterms: string[]): Promise<DeepgramFinalizeResponse> {
@@ -262,23 +284,15 @@ async function runFinalPass(blob: Blob, keyterms: string[]): Promise<DeepgramFin
     throw new Error('Missing VITE_DEEPGRAM_FINALIZE_ENDPOINT.');
   }
 
-  let uploadBlob = blob;
-
-  try {
-    uploadBlob = await convertBlobToWav(blob);
-  } catch {
-    uploadBlob = blob;
-  }
-
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
-      'Content-Type': uploadBlob.type || 'application/octet-stream',
+      'Content-Type': blob.type || 'application/octet-stream',
       'x-keyterms': JSON.stringify(keyterms),
       'x-language': import.meta.env.VITE_DEEPGRAM_LANGUAGE || 'en',
       'x-model': import.meta.env.VITE_DEEPGRAM_MODEL || 'nova-3',
     },
-    body: uploadBlob,
+    body: blob,
   });
 
   const text = await response.text();
@@ -304,6 +318,14 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
+
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const processorNodeRef = useRef<ScriptProcessorNode | null>(null);
+  const zeroGainRef = useRef<GainNode | null>(null);
+  const pcmChunksRef = useRef<Float32Array[]>([]);
+  const pcmSampleRateRef = useRef<number>(16000);
+
   const finalizeRequestedRef = useRef(false);
   const closeSentRef = useRef(false);
   const liveClosedRef = useRef(false);
@@ -339,6 +361,32 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     liveInterimRef.current = '';
     setFinalTranscript('');
     setInterimTranscript('');
+  }, []);
+
+  const destroyAudioCapture = useCallback(() => {
+    if (processorNodeRef.current) {
+      processorNodeRef.current.onaudioprocess = null;
+      processorNodeRef.current.disconnect();
+      processorNodeRef.current = null;
+    }
+
+    if (sourceNodeRef.current) {
+      sourceNodeRef.current.disconnect();
+      sourceNodeRef.current = null;
+    }
+
+    if (zeroGainRef.current) {
+      zeroGainRef.current.disconnect();
+      zeroGainRef.current = null;
+    }
+
+    if (audioContextRef.current) {
+      const context = audioContextRef.current;
+      audioContextRef.current = null;
+      void context.close().catch(() => undefined);
+    }
+
+    pcmChunksRef.current = [];
   }, []);
 
   const destroyStream = useCallback(() => {
@@ -380,6 +428,45 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     }
   }, []);
 
+  const startAudioCapture = useCallback(async (stream: MediaStream) => {
+    const AudioContextCtor =
+      window.AudioContext ||
+      (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+
+    if (!AudioContextCtor) {
+      pcmChunksRef.current = [];
+      return;
+    }
+
+    const context = new AudioContextCtor();
+    const source = context.createMediaStreamSource(stream);
+    const processor = context.createScriptProcessor(4096, 1, 1);
+    const zeroGain = context.createGain();
+
+    zeroGain.gain.value = 0;
+
+    pcmSampleRateRef.current = context.sampleRate;
+    pcmChunksRef.current = [];
+
+    processor.onaudioprocess = (event) => {
+      const input = event.inputBuffer.getChannelData(0);
+      pcmChunksRef.current.push(new Float32Array(input));
+    };
+
+    source.connect(processor);
+    processor.connect(zeroGain);
+    zeroGain.connect(context.destination);
+
+    audioContextRef.current = context;
+    sourceNodeRef.current = source;
+    processorNodeRef.current = processor;
+    zeroGainRef.current = zeroGain;
+
+    if (context.state === 'suspended') {
+      await context.resume().catch(() => undefined);
+    }
+  }, []);
+
   const finalizeSession = useCallback(
     (finalPassTranscript: string) => {
       const fallbackLiveTranscript = normalizeTranscript(
@@ -412,6 +499,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
       setStatus((current) => (current === 'error' ? 'error' : 'idle'));
       destroyRecorder();
       destroySocket();
+      destroyAudioCapture();
       destroyStream();
       finalizeRequestedRef.current = false;
       closeSentRef.current = false;
@@ -421,7 +509,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
       audioChunksRef.current = [];
       utteranceStartedAtRef.current = null;
     },
-    [destroyRecorder, destroySocket, destroyStream, options.roster, resetLiveTranscript],
+    [destroyAudioCapture, destroyRecorder, destroySocket, destroyStream, options.roster, resetLiveTranscript],
   );
 
   const maybeComplete = useCallback(() => {
@@ -471,6 +559,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     setIsHolding(true);
     resetLiveTranscript();
     audioChunksRef.current = [];
+    pcmChunksRef.current = [];
     utteranceStartedAtRef.current = Date.now();
     finalizeRequestedRef.current = false;
     closeSentRef.current = false;
@@ -496,6 +585,8 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
 
       streamRef.current = stream;
       setPermission('granted');
+
+      await startAudioCapture(stream);
 
       const socket = new WebSocket(buildDeepgramUrl(keytermPreview), ['bearer', jwt]);
       socketRef.current = socket;
@@ -532,13 +623,16 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
         };
 
         recorder.onstop = async () => {
-          const mimeTypeToUse = recorder.mimeType || getPreferredMimeType() || 'audio/webm';
-          const audioBlob = new Blob(audioChunksRef.current, { type: mimeTypeToUse });
-
           setStatus((current) => (current === 'error' ? 'error' : 'processing'));
 
           try {
-            const finalPass = await runFinalPass(audioBlob, keytermPreview);
+            const wavBlob =
+              buildWavFromCapturedPcm(pcmChunksRef.current, pcmSampleRateRef.current) ||
+              new Blob(audioChunksRef.current, {
+                type: recorder.mimeType || getPreferredMimeType() || 'application/octet-stream',
+              });
+
+            const finalPass = await runFinalPass(wavBlob, keytermPreview);
             secondPassTranscriptRef.current = finalPass.transcript ?? '';
             finalPassDoneRef.current = true;
             maybeComplete();
@@ -637,11 +731,14 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
       setIsHolding(false);
       destroyRecorder();
       destroySocket();
+      destroyAudioCapture();
       destroyStream();
       audioChunksRef.current = [];
+      pcmChunksRef.current = [];
       utteranceStartedAtRef.current = null;
     }
   }, [
+    destroyAudioCapture,
     destroyRecorder,
     destroySocket,
     destroyStream,
@@ -649,6 +746,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     maybeComplete,
     resetLiveTranscript,
     sendCloseStream,
+    startAudioCapture,
     status,
     support,
   ]);
@@ -678,9 +776,10 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
       mountedRef.current = false;
       destroyRecorder();
       destroySocket();
+      destroyAudioCapture();
       destroyStream();
     };
-  }, [destroyRecorder, destroySocket, destroyStream]);
+  }, [destroyAudioCapture, destroyRecorder, destroySocket, destroyStream]);
 
   const state: HoldToTalkState = {
     support,
@@ -692,7 +791,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     lastTranscript,
     lastUtterance,
     error,
-    engineLabel: 'Deepgram live + second-pass command refine',
+    engineLabel: 'Deepgram live + PCM WAV second pass',
     keytermPreview,
   };
 
