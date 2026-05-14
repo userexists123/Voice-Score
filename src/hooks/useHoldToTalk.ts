@@ -339,10 +339,11 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
   const lastTranscriptRef = useRef('');
   const currentUtteranceIdRef = useRef<string | null>(null);
   const currentUtteranceStartedAtRef = useRef<number | null>(null);
+  const pendingHoldRef = useRef(false);
   const mountedRef = useRef(true);
 
   const [permission, setPermission] = useState<MicPermissionState>('idle');
-  const [status, setStatus] = useState<CaptureStatus>('connecting');
+  const [status, setStatus] = useState<CaptureStatus>('idle');
   const [isHolding, setIsHolding] = useState(false);
   const [isRefining, setIsRefining] = useState(false);
   const [sessionReady, setSessionReady] = useState(false);
@@ -514,11 +515,33 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     }
   }, []);
 
+  const beginRecording = useCallback(() => {
+    if (
+      !recorderRef.current ||
+      recorderRef.current.state !== 'inactive' ||
+      !socketRef.current ||
+      socketRef.current.readyState !== WebSocket.OPEN ||
+      utterancePhaseRef.current !== 'idle'
+    ) {
+      return;
+    }
+
+    resetLiveTranscript();
+    currentUtteranceIdRef.current = createId('utt');
+    currentUtteranceStartedAtRef.current = Date.now();
+    pcmChunksRef.current = [];
+    capturePcmEnabledRef.current = true;
+    utterancePhaseRef.current = 'recording';
+    setIsHolding(true);
+    setStatus('listening');
+    recorderRef.current.start(100);
+  }, [resetLiveTranscript]);
+
   const ensureSessionReady = useCallback(async () => {
     if (support === 'unsupported') {
       setStatus('error');
       setError('This browser does not support the required live audio APIs.');
-      return;
+      return false;
     }
 
     if (
@@ -528,13 +551,18 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
       recorderRef.current
     ) {
       setSessionReady(true);
-      setStatus((current) => (current === 'error' ? current : 'idle'));
-      return;
+      setStatus('idle');
+      return true;
     }
 
     if (sessionPromiseRef.current) {
-      await sessionPromiseRef.current;
-      return;
+      await sessionPromiseRef.current.catch(() => undefined);
+      return Boolean(
+        streamRef.current &&
+          socketRef.current &&
+          socketRef.current.readyState === WebSocket.OPEN &&
+          recorderRef.current,
+      );
     }
 
     sessionPromiseRef.current = (async () => {
@@ -714,40 +742,41 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     } finally {
       sessionPromiseRef.current = null;
     }
+
+    return Boolean(
+      streamRef.current &&
+        socketRef.current &&
+        socketRef.current.readyState === WebSocket.OPEN &&
+        recorderRef.current,
+    );
   }, [commitUtterance, keytermPreview, startAudioCapture, support]);
 
   const startListening = useCallback(async () => {
-    if (utterancePhaseRef.current !== 'idle') {
+    pendingHoldRef.current = true;
+
+    if (error) {
+      setError(null);
+    }
+
+    if (sessionReady) {
+      beginRecording();
       return;
     }
 
-    if (!sessionReady || !recorderRef.current || !socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) {
-      await ensureSessionReady();
-    }
+    const ready = await ensureSessionReady();
 
-    if (
-      !recorderRef.current ||
-      !socketRef.current ||
-      socketRef.current.readyState !== WebSocket.OPEN ||
-      recorderRef.current.state !== 'inactive'
-    ) {
+    if (!mountedRef.current) {
       return;
     }
 
-    setError(null);
-    resetLiveTranscript();
-    currentUtteranceIdRef.current = createId('utt');
-    currentUtteranceStartedAtRef.current = Date.now();
-    utterancePhaseRef.current = 'recording';
-    capturePcmEnabledRef.current = true;
-    pcmChunksRef.current = [];
-    setIsHolding(true);
-    setStatus('listening');
-
-    recorderRef.current.start(100);
-  }, [ensureSessionReady, resetLiveTranscript, sessionReady]);
+    if (ready && pendingHoldRef.current) {
+      beginRecording();
+    }
+  }, [beginRecording, ensureSessionReady, error, sessionReady]);
 
   const stopListening = useCallback(() => {
+    pendingHoldRef.current = false;
+
     if (!recorderRef.current || recorderRef.current.state === 'inactive') {
       setIsHolding(false);
       if (sessionReady) {
@@ -776,16 +805,15 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
   }, [commitUtterance, sessionReady]);
 
   useEffect(() => {
-    void ensureSessionReady();
-
     return () => {
       mountedRef.current = false;
+      pendingHoldRef.current = false;
       destroyRecorder();
       destroySocket();
       destroyAudioCapture();
       destroyStream();
     };
-  }, [destroyAudioCapture, destroyRecorder, destroySocket, destroyStream, ensureSessionReady]);
+  }, [destroyAudioCapture, destroyRecorder, destroySocket, destroyStream]);
 
   const state: HoldToTalkState = {
     support,
