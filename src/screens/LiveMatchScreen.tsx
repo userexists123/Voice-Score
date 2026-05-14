@@ -32,11 +32,11 @@ function getMicButtonTone(
 function getMicButtonLabel(
   status: 'idle' | 'connecting' | 'listening' | 'processing' | 'error',
 ) {
-  if (status === 'connecting') return 'Connecting to Deepgram...';
-  if (status === 'listening') return 'Listening... release to finalize';
-  if (status === 'processing') return 'Refining final command...';
+  if (status === 'connecting') return 'Connecting... keep holding';
+  if (status === 'listening') return 'Recording... speak now';
+  if (status === 'processing') return 'Processing after release...';
   if (status === 'error') return 'Tap again after fixing the error';
-  return 'Press and hold to talk';
+  return 'Press and hold';
 }
 
 function certaintyTone(certainty: RecognitionCertainty) {
@@ -116,7 +116,7 @@ export function LiveMatchScreen() {
   return (
     <ScreenContainer
       title="Live Match"
-      subtitle="Production-grade speech now uses Deepgram live streaming for responsiveness, then a second final pass plus command normalization before the utterance is committed."
+      subtitle="Hold the button. Start speaking when it turns green and says ‘Recording... speak now’. Release to commit the command."
       actions={
         <button
           type="button"
@@ -167,7 +167,7 @@ export function LiveMatchScreen() {
             <div>
               <h2 className="text-sm font-semibold text-white">Hold-to-talk mic</h2>
               <p className="mt-1 text-sm text-slate-300">
-                Deepgram live streaming drives the instant transcript. On release, the full audio is re-transcribed and snapped to the football command grammar.
+                Press and keep holding. Wait for the green state, then speak. Release to process the final command.
               </p>
             </div>
             <span className="vs-badge">{support}</span>
@@ -219,6 +219,10 @@ export function LiveMatchScreen() {
             </span>
           </button>
 
+          <p className="mt-3 text-center text-xs text-slate-400">
+            Speak only after the button turns green and says “Recording... speak now”.
+          </p>
+
           {error ? (
             <div className="mt-4 rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-sm text-rose-100">
               {error}
@@ -237,7 +241,7 @@ export function LiveMatchScreen() {
               <p className="break-words">{liveTranscript}</p>
             ) : (
               <p className="text-slate-400">
-                Hold the button and say a short phrase like “pass red 11” or “shot blue 10”.
+                Hold the button, wait for the green state, then say a short phrase like “pass red 11”.
               </p>
             )}
           </div>

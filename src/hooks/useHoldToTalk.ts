@@ -1,4 +1,3 @@
-// src/hooks/useHoldToTalk.ts
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveCommandTranscript } from '../lib/commandRecognition';
 import type { FinalizedUtterance, Player } from '../types';
@@ -50,7 +49,12 @@ function normalizeTranscript(value: string): string {
 }
 
 function getPreferredMimeType(): string {
-  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ];
 
   for (const candidate of candidates) {
     if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(candidate)) {
@@ -174,6 +178,83 @@ async function fetchTempToken(): Promise<string> {
   return token;
 }
 
+function interleaveToMono(channelData: Float32Array[]): Float32Array {
+  if (channelData.length === 1) {
+    return channelData[0];
+  }
+
+  const length = channelData[0].length;
+  const mono = new Float32Array(length);
+
+  for (let i = 0; i < length; i += 1) {
+    let sum = 0;
+    for (const channel of channelData) {
+      sum += channel[i] ?? 0;
+    }
+    mono[i] = sum / channelData.length;
+  }
+
+  return mono;
+}
+
+function encodeWav(samples: Float32Array, sampleRate: number): Blob {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+
+  function writeString(offset: number, value: string) {
+    for (let i = 0; i < value.length; i += 1) {
+      view.setUint8(offset + i, value.charCodeAt(i));
+    }
+  }
+
+  writeString(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeString(8, 'WAVE');
+  writeString(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeString(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+
+  let offset = 44;
+  for (let i = 0; i < samples.length; i += 1) {
+    const sample = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    offset += 2;
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+async function convertBlobToWav(blob: Blob): Promise<Blob> {
+  const AudioContextCtor = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+
+  if (!AudioContextCtor) {
+    return blob;
+  }
+
+  const audioContext = new AudioContextCtor();
+  try {
+    const arrayBuffer = await blob.arrayBuffer();
+    const decoded = await audioContext.decodeAudioData(arrayBuffer.slice(0));
+    const channelData: Float32Array[] = [];
+
+    for (let channel = 0; channel < decoded.numberOfChannels; channel += 1) {
+      channelData.push(decoded.getChannelData(channel));
+    }
+
+    const mono = interleaveToMono(channelData);
+    return encodeWav(mono, decoded.sampleRate);
+  } finally {
+    await audioContext.close().catch(() => undefined);
+  }
+}
+
 async function runFinalPass(blob: Blob, keyterms: string[]): Promise<DeepgramFinalizeResponse> {
   const endpoint = import.meta.env.VITE_DEEPGRAM_FINALIZE_ENDPOINT;
 
@@ -181,15 +262,23 @@ async function runFinalPass(blob: Blob, keyterms: string[]): Promise<DeepgramFin
     throw new Error('Missing VITE_DEEPGRAM_FINALIZE_ENDPOINT.');
   }
 
+  let uploadBlob = blob;
+
+  try {
+    uploadBlob = await convertBlobToWav(blob);
+  } catch {
+    uploadBlob = blob;
+  }
+
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
-      'Content-Type': blob.type || 'application/octet-stream',
+      'Content-Type': uploadBlob.type || 'application/octet-stream',
       'x-keyterms': JSON.stringify(keyterms),
       'x-language': import.meta.env.VITE_DEEPGRAM_LANGUAGE || 'en',
       'x-model': import.meta.env.VITE_DEEPGRAM_MODEL || 'nova-3',
     },
-    body: blob,
+    body: uploadBlob,
   });
 
   const text = await response.text();
@@ -219,6 +308,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
   const closeSentRef = useRef(false);
   const liveClosedRef = useRef(false);
   const finalPassDoneRef = useRef(false);
+  const secondPassTranscriptRef = useRef('');
   const audioChunksRef = useRef<Blob[]>([]);
   const utteranceStartedAtRef = useRef<number | null>(null);
   const lastTranscriptRef = useRef('');
@@ -327,26 +417,24 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
       closeSentRef.current = false;
       liveClosedRef.current = false;
       finalPassDoneRef.current = false;
+      secondPassTranscriptRef.current = '';
       audioChunksRef.current = [];
       utteranceStartedAtRef.current = null;
     },
     [destroyRecorder, destroySocket, destroyStream, options.roster, resetLiveTranscript],
   );
 
-  const maybeComplete = useCallback(
-    (secondPassTranscript: string) => {
-      if (!finalizeRequestedRef.current) {
-        return;
-      }
+  const maybeComplete = useCallback(() => {
+    if (!finalizeRequestedRef.current) {
+      return;
+    }
 
-      if (!liveClosedRef.current || !finalPassDoneRef.current) {
-        return;
-      }
+    if (!liveClosedRef.current || !finalPassDoneRef.current) {
+      return;
+    }
 
-      finalizeSession(secondPassTranscript);
-    },
-    [finalizeSession],
-  );
+    finalizeSession(secondPassTranscriptRef.current);
+  }, [finalizeSession]);
 
   const clearError = useCallback(() => {
     setError(null);
@@ -388,6 +476,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     closeSentRef.current = false;
     liveClosedRef.current = false;
     finalPassDoneRef.current = false;
+    secondPassTranscriptRef.current = '';
 
     try {
       const jwt = await fetchTempToken();
@@ -450,21 +539,23 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
 
           try {
             const finalPass = await runFinalPass(audioBlob, keytermPreview);
+            secondPassTranscriptRef.current = finalPass.transcript ?? '';
             finalPassDoneRef.current = true;
-            maybeComplete(finalPass.transcript ?? '');
+            maybeComplete();
           } catch (caughtError) {
             const message =
               caughtError instanceof Error
                 ? caughtError.message
                 : 'Second-pass transcription failed.';
             setError(message);
+            secondPassTranscriptRef.current = '';
             finalPassDoneRef.current = true;
-            maybeComplete('');
+            maybeComplete();
           }
 
           if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) {
             liveClosedRef.current = true;
-            maybeComplete('');
+            maybeComplete();
             return;
           }
 
@@ -529,7 +620,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
       socket.onclose = () => {
         if (!mountedRef.current) return;
         liveClosedRef.current = true;
-        maybeComplete('');
+        maybeComplete();
       };
     } catch (caughtError) {
       const message =
@@ -579,7 +670,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
 
     liveClosedRef.current = true;
     finalPassDoneRef.current = true;
-    maybeComplete('');
+    maybeComplete();
   }, [maybeComplete]);
 
   useEffect(() => {
