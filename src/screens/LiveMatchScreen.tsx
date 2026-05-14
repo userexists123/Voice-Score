@@ -1,3 +1,4 @@
+// src/screens/LiveMatchScreen.tsx
 import { motion } from 'framer-motion';
 import { useEffect, useMemo, useState } from 'react';
 import { EventCardList } from '../components/EventCardList';
@@ -5,6 +6,7 @@ import { ScreenContainer } from '../components/ScreenContainer';
 import { SummaryStrip } from '../components/SummaryStrip';
 import { useHoldToTalk } from '../hooks/useHoldToTalk';
 import { useAppState } from '../state/AppStateContext';
+import type { FinalizedUtterance, RecognitionCertainty } from '../types';
 
 function getMicButtonTone(
   status: 'idle' | 'connecting' | 'listening' | 'processing' | 'error',
@@ -33,9 +35,25 @@ function getMicButtonLabel(
 ) {
   if (status === 'connecting') return 'Connecting to Deepgram...';
   if (status === 'listening') return 'Listening... release to finalize';
-  if (status === 'processing') return 'Finalizing transcript...';
+  if (status === 'processing') return 'Refining final command...';
   if (status === 'error') return 'Tap again after fixing the error';
   return 'Press and hold to talk';
+}
+
+function certaintyTone(certainty: RecognitionCertainty) {
+  if (certainty === 'high') return 'border-emerald-400/30 text-emerald-200';
+  if (certainty === 'medium') return 'border-amber-400/30 text-amber-200';
+  return 'border-rose-400/30 text-rose-200';
+}
+
+function getRecentEntryLabel(utterance: FinalizedUtterance) {
+  return (
+    utterance.resolution?.canonicalTranscript ||
+    utterance.resolution?.normalizedTranscript ||
+    utterance.finalTranscript ||
+    utterance.liveTranscript ||
+    '—'
+  );
 }
 
 export function LiveMatchScreen() {
@@ -48,6 +66,7 @@ export function LiveMatchScreen() {
     interimTranscript,
     finalTranscript,
     lastTranscript,
+    lastUtterance,
     error,
     engineLabel,
     keytermPreview,
@@ -59,19 +78,19 @@ export function LiveMatchScreen() {
     teamRedName: matchConfig.teamRedName,
     teamBlueName: matchConfig.teamBlueName,
   });
-  const [transcriptHistory, setTranscriptHistory] = useState<string[]>([]);
+  const [transcriptHistory, setTranscriptHistory] = useState<FinalizedUtterance[]>([]);
 
   useEffect(() => {
-    if (!lastTranscript) return;
+    if (!lastUtterance) return;
 
     setTranscriptHistory((current) => {
-      if (current[0] === lastTranscript) {
+      if (current[0]?.finalizedAt === lastUtterance.finalizedAt) {
         return current;
       }
 
-      return [lastTranscript, ...current].slice(0, 6);
+      return [lastUtterance, ...current].slice(0, 6);
     });
-  }, [lastTranscript]);
+  }, [lastUtterance]);
 
   const liveTranscript = useMemo(() => {
     return [finalTranscript, interimTranscript].filter(Boolean).join(' ').trim();
@@ -83,7 +102,7 @@ export function LiveMatchScreen() {
   return (
     <ScreenContainer
       title="Live Match"
-      subtitle="Phase 3B live transcript flow with Deepgram streaming STT, roster-aware keyterms, and release-to-finalize behavior."
+      subtitle="Production-grade speech now uses Deepgram live streaming for responsiveness, then a second final pass plus command normalization before the utterance is committed."
       actions={
         <button
           type="button"
@@ -134,7 +153,7 @@ export function LiveMatchScreen() {
             <div>
               <h2 className="text-sm font-semibold text-white">Hold-to-talk mic</h2>
               <p className="mt-1 text-sm text-slate-300">
-                Live streaming now goes through Deepgram instead of the browser speech engine.
+                Deepgram live streaming drives the instant transcript. On release, the full audio is re-transcribed and snapped to the football command grammar.
               </p>
             </div>
             <span className="vs-badge">{support}</span>
@@ -189,7 +208,7 @@ export function LiveMatchScreen() {
         <section className="vs-card p-4">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-white">Live transcript</h2>
-            <span className="text-xs text-slate-400">Release finalizes</span>
+            <span className="text-xs text-slate-400">Streaming preview only</span>
           </div>
 
           <div className="mt-3 min-h-24 rounded-2xl border border-white/10 bg-black/10 p-4 text-sm text-slate-200">
@@ -204,12 +223,77 @@ export function LiveMatchScreen() {
 
           <div className="mt-3 grid gap-3 text-sm text-slate-300">
             <div className="rounded-xl border border-white/10 bg-black/10 p-3">
-              <p className="text-xs uppercase tracking-wide text-slate-400">Final chunk</p>
+              <p className="text-xs uppercase tracking-wide text-slate-400">Live final chunk</p>
               <p className="mt-1 break-words text-slate-100">{finalTranscript || '—'}</p>
             </div>
             <div className="rounded-xl border border-white/10 bg-black/10 p-3">
-              <p className="text-xs uppercase tracking-wide text-slate-400">Interim chunk</p>
+              <p className="text-xs uppercase tracking-wide text-slate-400">Live interim chunk</p>
               <p className="mt-1 break-words text-slate-100">{interimTranscript || '—'}</p>
+            </div>
+          </div>
+        </section>
+
+        <section className="vs-card p-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold text-white">Committed command</h2>
+            <span className="text-xs text-slate-400">Second-pass refined output</span>
+          </div>
+
+          <div className="mt-3 space-y-3">
+            <div className="rounded-xl border border-white/10 bg-black/10 p-3">
+              <p className="text-xs uppercase tracking-wide text-slate-400">Committed transcript</p>
+              <p className="mt-1 break-words text-base font-medium text-slate-100">
+                {lastTranscript || '—'}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-black/10 p-3">
+              <p className="text-xs uppercase tracking-wide text-slate-400">Second-pass raw transcript</p>
+              <p className="mt-1 break-words text-slate-100">
+                {lastUtterance?.finalTranscript || '—'}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-black/10 p-3">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs uppercase tracking-wide text-slate-400">Command confidence</p>
+                {lastUtterance?.resolution ? (
+                  <span
+                    className={`vs-badge ${certaintyTone(lastUtterance.resolution.certainty)}`}
+                  >
+                    {lastUtterance.resolution.certainty} · {Math.round(lastUtterance.resolution.confidence * 100)}%
+                  </span>
+                ) : null}
+              </div>
+              <p className="mt-2 text-sm text-slate-100">
+                {lastUtterance?.resolution?.canonicalTranscript || '—'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-sm text-slate-300">
+              <div className="rounded-xl border border-white/10 bg-black/10 p-3">
+                <p className="text-xs uppercase tracking-wide text-slate-400">Resolved event</p>
+                <p className="mt-1 text-slate-100">
+                  {lastUtterance?.resolution?.eventType?.replace('_', ' ') || '—'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-black/10 p-3">
+                <p className="text-xs uppercase tracking-wide text-slate-400">Resolved team</p>
+                <p className="mt-1 text-slate-100">{lastUtterance?.resolution?.team || '—'}</p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-black/10 p-3">
+              <p className="text-xs uppercase tracking-wide text-slate-400">Normalization notes</p>
+              {lastUtterance?.resolution?.notes.length ? (
+                <div className="mt-2 space-y-1 text-sm text-slate-200">
+                  {lastUtterance.resolution.notes.map((note, index) => (
+                    <p key={`${note}_${index}`}>{note}</p>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1 text-sm text-slate-400">No corrections applied.</p>
+              )}
             </div>
           </div>
         </section>
@@ -236,17 +320,18 @@ export function LiveMatchScreen() {
         <section className="vs-card p-4">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-white">Recent utterances</h2>
-            <span className="text-xs text-slate-400">Phase 3B transcript log</span>
+            <span className="text-xs text-slate-400">Committed command log</span>
           </div>
 
           {transcriptHistory.length ? (
             <div className="mt-3 space-y-2">
-              {transcriptHistory.map((entry, index) => (
+              {transcriptHistory.map((entry) => (
                 <div
-                  key={`${entry}_${index}`}
+                  key={entry.finalizedAt}
                   className="rounded-xl border border-white/10 bg-black/10 p-3 text-sm text-slate-200"
                 >
-                  {entry}
+                  <p className="font-medium text-slate-100">{getRecentEntryLabel(entry)}</p>
+                  <p className="mt-1 text-xs text-slate-400">{entry.finalTranscript || entry.liveTranscript || '—'}</p>
                 </div>
               ))}
             </div>

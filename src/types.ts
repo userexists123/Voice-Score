@@ -16,6 +16,7 @@ export type EventType =
 export type EventOutcome = 'none' | 'failed' | 'on_target' | 'successful';
 export type SheetLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type SheetTabStatus = 'ready' | 'missing';
+export type RecognitionCertainty = 'high' | 'medium' | 'low';
 
 export interface MatchConfig {
   matchId: string;
@@ -103,6 +104,28 @@ export interface SheetLoadState {
   rosterSource: 'sheet' | 'mock' | null;
   lastLoadedAt: string | null;
   tabChecks: SheetTabCheck[];
+}
+
+export interface CommandResolution {
+  rawTranscript: string;
+  normalizedTranscript: string;
+  canonicalTranscript: string;
+  confidence: number;
+  certainty: RecognitionCertainty;
+  notes: string[];
+  eventType: EventType | null;
+  team: TeamCode | null;
+  player1Id: string | null;
+  player2Id: string | null;
+  outcome: EventOutcome;
+}
+
+export interface FinalizedUtterance {
+  liveTranscript: string;
+  finalTranscript: string;
+  resolution: CommandResolution | null;
+  audioDurationMs: number | null;
+  finalizedAt: string;
 }
 
 export type ScreenName = 'setup' | 'live' | 'report';

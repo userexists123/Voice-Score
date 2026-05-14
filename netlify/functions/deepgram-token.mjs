@@ -1,3 +1,4 @@
+// netlify/functions/deepgram-token.mjs
 export default async (req) => {
   if (req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed.' }), {
@@ -19,17 +20,17 @@ export default async (req) => {
     });
   }
 
-  let ttlSeconds = 120;
+  let ttlSeconds = 30;
 
   try {
     const body = await req.json().catch(() => ({}));
     const requested = Number(body?.ttl_seconds);
 
     if (Number.isFinite(requested) && requested > 0) {
-      ttlSeconds = Math.min(Math.max(Math.round(requested), 30), 3600);
+      ttlSeconds = Math.min(Math.max(Math.round(requested), 30), 300);
     }
   } catch {
-    ttlSeconds = 120;
+    ttlSeconds = 30;
   }
 
   const response = await fetch('https://api.deepgram.com/v1/auth/grant', {

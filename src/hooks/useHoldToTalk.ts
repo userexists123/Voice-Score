@@ -1,5 +1,7 @@
+// src/hooks/useHoldToTalk.ts
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Player } from '../types';
+import { resolveCommandTranscript } from '../lib/commandRecognition';
+import type { FinalizedUtterance, Player } from '../types';
 
 type SpeechSupportStatus = 'supported' | 'unsupported';
 type MicPermissionState = 'idle' | 'requesting' | 'granted' | 'denied';
@@ -18,6 +20,11 @@ type DeepgramMessage = {
   speech_final?: boolean;
 };
 
+type DeepgramFinalizeResponse = {
+  transcript?: string;
+  confidence?: number;
+};
+
 type UseHoldToTalkOptions = {
   roster: Player[];
   teamRedName?: string;
@@ -32,6 +39,7 @@ export interface HoldToTalkState {
   interimTranscript: string;
   finalTranscript: string;
   lastTranscript: string;
+  lastUtterance: FinalizedUtterance | null;
   error: string | null;
   engineLabel: string;
   keytermPreview: string[];
@@ -150,7 +158,7 @@ async function fetchTempToken(): Promise<string> {
   try {
     data = JSON.parse(text) as typeof data;
   } catch {
-    // keep raw text fallback below
+    data = {};
   }
 
   if (!response.ok) {
@@ -166,12 +174,53 @@ async function fetchTempToken(): Promise<string> {
   return token;
 }
 
+async function runFinalPass(blob: Blob, keyterms: string[]): Promise<DeepgramFinalizeResponse> {
+  const endpoint = import.meta.env.VITE_DEEPGRAM_FINALIZE_ENDPOINT;
+
+  if (!endpoint) {
+    throw new Error('Missing VITE_DEEPGRAM_FINALIZE_ENDPOINT.');
+  }
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': blob.type || 'application/octet-stream',
+      'x-keyterms': JSON.stringify(keyterms),
+      'x-language': import.meta.env.VITE_DEEPGRAM_LANGUAGE || 'en',
+      'x-model': import.meta.env.VITE_DEEPGRAM_MODEL || 'nova-3',
+    },
+    body: blob,
+  });
+
+  const text = await response.text();
+  let data: DeepgramFinalizeResponse & { error?: string } = {};
+
+  try {
+    data = JSON.parse(text) as typeof data;
+  } catch {
+    data = {};
+  }
+
+  if (!response.ok) {
+    throw new Error(data.error || text || `Final transcription failed with status ${response.status}.`);
+  }
+
+  return {
+    transcript: data.transcript ?? '',
+    confidence: data.confidence ?? undefined,
+  };
+}
+
 export function useHoldToTalk(options: UseHoldToTalkOptions) {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const finalizeRequestedRef = useRef(false);
   const closeSentRef = useRef(false);
+  const liveClosedRef = useRef(false);
+  const finalPassDoneRef = useRef(false);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const utteranceStartedAtRef = useRef<number | null>(null);
   const lastTranscriptRef = useRef('');
   const liveFinalRef = useRef('');
   const liveInterimRef = useRef('');
@@ -183,6 +232,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
   const [interimTranscript, setInterimTranscript] = useState('');
   const [finalTranscript, setFinalTranscript] = useState('');
   const [lastTranscript, setLastTranscript] = useState('');
+  const [lastUtterance, setLastUtterance] = useState<FinalizedUtterance | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const support = useMemo<SpeechSupportStatus>(() => {
@@ -240,23 +290,63 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     }
   }, []);
 
-  const finishSession = useCallback(() => {
-    const completed = normalizeTranscript(`${liveFinalRef.current} ${liveInterimRef.current}`);
+  const finalizeSession = useCallback(
+    (finalPassTranscript: string) => {
+      const fallbackLiveTranscript = normalizeTranscript(
+        `${liveFinalRef.current} ${liveInterimRef.current}`,
+      );
+      const finalSourceTranscript = normalizeTranscript(finalPassTranscript || fallbackLiveTranscript);
+      const resolved = resolveCommandTranscript(finalSourceTranscript, options.roster);
+      const committedTranscript =
+        resolved.canonicalTranscript || resolved.normalizedTranscript || finalSourceTranscript;
+      const duration = utteranceStartedAtRef.current
+        ? Math.max(0, Date.now() - utteranceStartedAtRef.current)
+        : null;
 
-    if (completed && completed !== lastTranscriptRef.current) {
-      lastTranscriptRef.current = completed;
-      setLastTranscript(completed);
-    }
+      const utterance: FinalizedUtterance = {
+        liveTranscript: fallbackLiveTranscript,
+        finalTranscript: finalSourceTranscript,
+        resolution: resolved,
+        audioDurationMs: duration,
+        finalizedAt: new Date().toISOString(),
+      };
 
-    resetLiveTranscript();
-    setIsHolding(false);
-    setStatus((current) => (current === 'error' ? 'error' : 'idle'));
-    destroyRecorder();
-    destroySocket();
-    destroyStream();
-    finalizeRequestedRef.current = false;
-    closeSentRef.current = false;
-  }, [destroyRecorder, destroySocket, destroyStream, resetLiveTranscript]);
+      if (committedTranscript && committedTranscript !== lastTranscriptRef.current) {
+        lastTranscriptRef.current = committedTranscript;
+        setLastTranscript(committedTranscript);
+      }
+
+      setLastUtterance(utterance);
+      resetLiveTranscript();
+      setIsHolding(false);
+      setStatus((current) => (current === 'error' ? 'error' : 'idle'));
+      destroyRecorder();
+      destroySocket();
+      destroyStream();
+      finalizeRequestedRef.current = false;
+      closeSentRef.current = false;
+      liveClosedRef.current = false;
+      finalPassDoneRef.current = false;
+      audioChunksRef.current = [];
+      utteranceStartedAtRef.current = null;
+    },
+    [destroyRecorder, destroySocket, destroyStream, options.roster, resetLiveTranscript],
+  );
+
+  const maybeComplete = useCallback(
+    (secondPassTranscript: string) => {
+      if (!finalizeRequestedRef.current) {
+        return;
+      }
+
+      if (!liveClosedRef.current || !finalPassDoneRef.current) {
+        return;
+      }
+
+      finalizeSession(secondPassTranscript);
+    },
+    [finalizeSession],
+  );
 
   const clearError = useCallback(() => {
     setError(null);
@@ -292,8 +382,12 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     setStatus('connecting');
     setIsHolding(true);
     resetLiveTranscript();
+    audioChunksRef.current = [];
+    utteranceStartedAtRef.current = Date.now();
     finalizeRequestedRef.current = false;
     closeSentRef.current = false;
+    liveClosedRef.current = false;
+    finalPassDoneRef.current = false;
 
     try {
       const jwt = await fetchTempToken();
@@ -331,6 +425,8 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
 
         recorder.ondataavailable = async (event) => {
           if (!event.data || event.data.size === 0) return;
+          audioChunksRef.current.push(event.data);
+
           if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) return;
 
           const chunk = await event.data.arrayBuffer();
@@ -346,13 +442,32 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
           setIsHolding(false);
         };
 
-        recorder.onstop = () => {
+        recorder.onstop = async () => {
+          const mimeTypeToUse = recorder.mimeType || getPreferredMimeType() || 'audio/webm';
+          const audioBlob = new Blob(audioChunksRef.current, { type: mimeTypeToUse });
+
+          setStatus((current) => (current === 'error' ? 'error' : 'processing'));
+
+          try {
+            const finalPass = await runFinalPass(audioBlob, keytermPreview);
+            finalPassDoneRef.current = true;
+            maybeComplete(finalPass.transcript ?? '');
+          } catch (caughtError) {
+            const message =
+              caughtError instanceof Error
+                ? caughtError.message
+                : 'Second-pass transcription failed.';
+            setError(message);
+            finalPassDoneRef.current = true;
+            maybeComplete('');
+          }
+
           if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) {
-            finishSession();
+            liveClosedRef.current = true;
+            maybeComplete('');
             return;
           }
 
-          setStatus((current) => (current === 'error' ? 'error' : 'processing'));
           socketRef.current.send(JSON.stringify({ type: 'Finalize' }));
         };
 
@@ -413,7 +528,8 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
 
       socket.onclose = () => {
         if (!mountedRef.current) return;
-        finishSession();
+        liveClosedRef.current = true;
+        maybeComplete('');
       };
     } catch (caughtError) {
       const message =
@@ -431,13 +547,15 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
       destroyRecorder();
       destroySocket();
       destroyStream();
+      audioChunksRef.current = [];
+      utteranceStartedAtRef.current = null;
     }
   }, [
     destroyRecorder,
     destroySocket,
     destroyStream,
-    finishSession,
     keytermPreview,
+    maybeComplete,
     resetLiveTranscript,
     sendCloseStream,
     status,
@@ -459,8 +577,10 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
       return;
     }
 
-    finishSession();
-  }, [finishSession]);
+    liveClosedRef.current = true;
+    finalPassDoneRef.current = true;
+    maybeComplete('');
+  }, [maybeComplete]);
 
   useEffect(() => {
     return () => {
@@ -479,8 +599,9 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
     interimTranscript,
     finalTranscript,
     lastTranscript,
+    lastUtterance,
     error,
-    engineLabel: 'Deepgram live STT',
+    engineLabel: 'Deepgram live + second-pass command refine',
     keytermPreview,
   };
 
