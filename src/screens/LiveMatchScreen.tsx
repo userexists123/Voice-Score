@@ -31,7 +31,7 @@ function getMicButtonLabel(
   sessionReady: boolean,
 ) {
   if (status === 'error') return 'Tap again after fixing the error';
-  if (!sessionReady || status === 'connecting') return 'Warming mic...';
+  if (!sessionReady || status === 'connecting') return 'Hold to warm mic';
   if (status === 'listening') return 'Recording... speak now';
   return 'Hold to talk • mic ready';
 }
@@ -101,7 +101,7 @@ export function LiveMatchScreen() {
     return [finalTranscript, interimTranscript].filter(Boolean).join(' ').trim();
   }, [finalTranscript, interimTranscript]);
 
-  const micDisabled = support === 'unsupported' || status === 'error' || !sessionReady;
+  const micDisabled = support === 'unsupported' || status === 'error';
 
   const handleHoldStart = (event: PointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -121,7 +121,7 @@ export function LiveMatchScreen() {
   return (
     <ScreenContainer
       title="Live Match"
-      subtitle="The mic session warms once on entry. Each release commits immediately, then background refinement quietly improves the command."
+      subtitle="The first hold warms the mic if needed. Once ready, each release commits immediately and refinement continues in the background."
       actions={
         <button
           type="button"
@@ -172,7 +172,7 @@ export function LiveMatchScreen() {
             <div>
               <h2 className="text-sm font-semibold text-white">Hold-to-talk mic</h2>
               <p className="mt-1 text-sm text-slate-300">
-                Press only when the button says mic ready. Release commits instantly; refinement continues in the background.
+                If the mic is not ready yet, the first hold initializes it. After that, press and speak immediately.
               </p>
             </div>
             <span className="vs-badge">{support}</span>
@@ -186,7 +186,7 @@ export function LiveMatchScreen() {
             <div className="rounded-xl border border-white/10 bg-black/10 p-3">
               <p className="text-slate-400">Capture state</p>
               <p className="mt-1 font-medium text-slate-100">
-                {sessionReady ? status : 'connecting'}
+                {sessionReady ? status : 'warming'}
               </p>
             </div>
             <div className="col-span-2 rounded-xl border border-white/10 bg-black/10 p-3">
@@ -230,8 +230,8 @@ export function LiveMatchScreen() {
           <div className="mt-3 flex items-center justify-between text-xs text-slate-400">
             <span>
               {sessionReady
-                ? 'Mic is warm. Press and speak immediately.'
-                : 'Preparing mic and Deepgram session...'}
+                ? 'Mic is warm. Hold and speak immediately.'
+                : 'Hold once to warm the mic and open the live session.'}
             </span>
             {isRefining ? <span>Refining previous command...</span> : null}
           </div>
@@ -254,7 +254,7 @@ export function LiveMatchScreen() {
               <p className="break-words">{liveTranscript}</p>
             ) : (
               <p className="text-slate-400">
-                Wait for mic ready, then hold and speak a short phrase like “pass red 11”.
+                Hold once to warm the mic. When ready, hold and say a short phrase like “pass red 11”.
               </p>
             )}
           </div>
