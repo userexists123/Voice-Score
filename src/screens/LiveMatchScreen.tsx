@@ -1,4 +1,3 @@
-// src/screens/LiveMatchScreen.tsx
 import { motion } from 'framer-motion';
 import { useEffect, useMemo, useState } from 'react';
 import { EventCardList } from '../components/EventCardList';
@@ -99,6 +98,21 @@ export function LiveMatchScreen() {
   const micDisabled =
     support === 'unsupported' || status === 'processing' || status === 'connecting';
 
+  const handleHoldStart = (event: React.PointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+
+    if (error) {
+      clearError();
+    }
+
+    void startListening();
+  };
+
+  const handleHoldEnd = (event: React.PointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    stopListening();
+  };
+
   return (
     <ScreenContainer
       title="Live Match"
@@ -179,23 +193,30 @@ export function LiveMatchScreen() {
             className={`mt-4 flex h-28 w-full items-center justify-center rounded-2xl border text-lg font-semibold transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 ${getMicButtonTone(
               status,
             )}`}
-            style={{ touchAction: 'none' }}
-            disabled={micDisabled}
-            onPointerDown={() => {
-              if (error) {
-                clearError();
-              }
-              void startListening();
+            style={{
+              touchAction: 'none',
+              userSelect: 'none',
+              WebkitUserSelect: 'none',
+              WebkitTouchCallout: 'none',
+              WebkitTapHighlightColor: 'transparent',
             }}
-            onPointerUp={stopListening}
-            onPointerCancel={stopListening}
-            onPointerLeave={() => {
+            disabled={micDisabled}
+            onPointerDown={handleHoldStart}
+            onPointerUp={handleHoldEnd}
+            onPointerCancel={handleHoldEnd}
+            onPointerLeave={(event) => {
+              event.preventDefault();
               if (status === 'listening') {
                 stopListening();
               }
             }}
+            onContextMenu={(event) => event.preventDefault()}
+            onDragStart={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
           >
-            {getMicButtonLabel(status)}
+            <span className="pointer-events-none select-none">
+              {getMicButtonLabel(status)}
+            </span>
           </button>
 
           {error ? (
@@ -331,7 +352,9 @@ export function LiveMatchScreen() {
                   className="rounded-xl border border-white/10 bg-black/10 p-3 text-sm text-slate-200"
                 >
                   <p className="font-medium text-slate-100">{getRecentEntryLabel(entry)}</p>
-                  <p className="mt-1 text-xs text-slate-400">{entry.finalTranscript || entry.liveTranscript || '—'}</p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    {entry.finalTranscript || entry.liveTranscript || '—'}
+                  </p>
                 </div>
               ))}
             </div>
