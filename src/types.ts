@@ -11,7 +11,8 @@ export type EventType =
   | 'dribble'
   | 'recovery'
   | 'yellow_card'
-  | 'red_card';
+  | 'red_card'
+  | 'unknown';
 export type EventOutcome = 'none' | 'failed' | 'on_target' | 'successful';
 export type SheetLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type SheetTabStatus = 'ready' | 'missing';
@@ -47,12 +48,15 @@ export interface EventCard {
   team: TeamCode | null;
   player1Id: string | null;
   player2Id: string | null;
+  jerseyNo?: string | null;
+  player2JerseyNo?: string | null;
   outcome: EventOutcome;
   status: EventCardStatus;
   confidence: number | null;
   edited: boolean;
   updatedAt: string;
   sheetRowIndex?: number | null;
+  sourceUtteranceId?: string | null;
 }
 
 export interface PlayerStats {
@@ -116,6 +120,8 @@ export interface CommandResolution {
   team: TeamCode | null;
   player1Id: string | null;
   player2Id: string | null;
+  jerseyNo: string | null;
+  player2JerseyNo: string | null;
   outcome: EventOutcome;
 }
 

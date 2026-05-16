@@ -74,11 +74,11 @@ function collapsePhraseAliases(value: string, notes: string[]): string {
   let result = ` ${value} `;
 
   const replacements: Array<[RegExp, string, string]> = [
+    [/\bgoal\s+keeper\s+save\b/g, ' save keeper ', 'phrase corrected: goal keeper save -> save keeper'],
+    [/\bcall\s+keeper\s+save\b/g, ' save keeper ', 'phrase corrected: call keeper save -> save keeper'],
     [/\bgoal\s+keeper\b/g, ' keeper ', 'phrase corrected: goal keeper -> keeper'],
     [/\bcall\s+keeper\b/g, ' keeper ', 'phrase corrected: call keeper -> keeper'],
     [/\bgoalie\b/g, ' keeper ', 'phrase corrected: goalie -> keeper'],
-    [/\bgoal\s+keeper\s+save\b/g, ' save keeper ', 'phrase corrected: goal keeper save -> save keeper'],
-    [/\bcall\s+keeper\s+save\b/g, ' save keeper ', 'phrase corrected: call keeper save -> save keeper'],
     [/\bpass\s+to\b/g, ' pass ', 'phrase corrected: pass to -> pass'],
   ];
 
@@ -221,7 +221,6 @@ function scoreResolution(
   if (!notes.length) confidence += 0.1;
   else confidence += 0.03;
 
-  // Penalize incomplete command like "pass blue" with no jersey
   if (
     team &&
     !player1 &&
@@ -244,6 +243,7 @@ export function resolveCommandTranscript(rawTranscript: string, roster: Player[]
   let eventType: EventType | null = null;
   let team: TeamCode | null = null;
   let jerseyNo: string | null = null;
+  let player2JerseyNo: string | null = null;
   let outcome: EventOutcome = 'none';
 
   if (normalizedTranscript === 'on target') {
@@ -262,6 +262,7 @@ export function resolveCommandTranscript(rawTranscript: string, roster: Player[]
     eventType = 'pass';
     team = readTeam(tokens[1]);
     jerseyNo = readJersey(tokens[2]);
+    player2JerseyNo = readJersey(tokens[3]);
   } else if (tokens[0] === 'shot') {
     eventType = 'shot';
     team = readTeam(tokens[1]);
@@ -276,7 +277,7 @@ export function resolveCommandTranscript(rawTranscript: string, roster: Player[]
   } else if (tokens[0] === 'assist') {
     eventType = 'assist';
     team = readTeam(tokens[1]);
-    jerseyNo = readJersey(tokens[2]);
+    jerseyNo = team ? readJersey(tokens[2]) : readJersey(tokens[1]);
   } else if (tokens[0] === 'save') {
     eventType = 'save';
     team = readTeam(tokens[1]);
@@ -296,8 +297,13 @@ export function resolveCommandTranscript(rawTranscript: string, roster: Player[]
     jerseyNo = readJersey(tokens[2]);
   } else if (tokens[0] === 'yellow') {
     eventType = 'yellow_card';
-    team = readTeam(tokens[1]);
-    jerseyNo = readJersey(tokens[2]);
+    if (tokens[1] === 'card') {
+      team = readTeam(tokens[2]);
+      jerseyNo = readJersey(tokens[3]);
+    } else {
+      team = readTeam(tokens[1]);
+      jerseyNo = readJersey(tokens[2]);
+    }
   } else if (tokens[0] === 'red' && tokens[1] === 'card') {
     eventType = 'red_card';
     team = readTeam(tokens[2]);
@@ -305,6 +311,7 @@ export function resolveCommandTranscript(rawTranscript: string, roster: Player[]
   }
 
   let player1 = findPlayerByTeamAndJersey(roster, team, jerseyNo);
+  let player2 = findPlayerByTeamAndJersey(roster, team, player2JerseyNo);
 
   if (!player1 && eventType === 'save' && team) {
     player1 = findKeeperForTeam(roster, team);
@@ -325,6 +332,10 @@ export function resolveCommandTranscript(rawTranscript: string, roster: Player[]
       team = keepers[0].teamCode;
       notes.push(`single keeper resolved to ${player1.playerName}`);
     }
+  }
+
+  if (eventType === 'pass' && player2JerseyNo && !player2) {
+    notes.push(`no roster match found for ${team ?? 'unknown team'} ${player2JerseyNo}`);
   }
 
   const confidence = scoreResolution(eventType, team, player1, jerseyNo, outcome, notes);
@@ -349,7 +360,9 @@ export function resolveCommandTranscript(rawTranscript: string, roster: Player[]
     eventType,
     team,
     player1Id: player1?.id ?? null,
-    player2Id: null,
+    player2Id: player2?.id ?? null,
+    jerseyNo,
+    player2JerseyNo,
     outcome,
   };
 }

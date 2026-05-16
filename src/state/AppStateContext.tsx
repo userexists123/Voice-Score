@@ -1,6 +1,7 @@
 // src/state/AppStateContext.tsx
 import {
   createContext,
+  useCallback,
   useContext,
   useMemo,
   useState,
@@ -9,6 +10,7 @@ import {
 import type {
   AppState,
   EventCard,
+  FinalizedUtterance,
   MatchConfig,
   Player,
   PlayerStats,
@@ -23,12 +25,14 @@ import {
   createSeedBundle,
 } from '../lib/mockData';
 import { loadSetupFromGoogleSheet } from '../lib/googleSheets';
+import { applyUtteranceToDraftCards } from '../lib/eventCardParser';
 
 interface AppStateContextValue extends AppState {
   setSetupDraft: (draft: Partial<SetupDraft>) => void;
   setRoster: (players: Player[]) => void;
   setCards: (cards: EventCard[]) => void;
   addCard: (card: EventCard) => void;
+  applyFinalizedUtterance: (utterance: FinalizedUtterance) => void;
   setPlayerStats: (stats: PlayerStats[]) => void;
   setTeamStats: (stats: TeamStats[]) => void;
   goToScreen: (screen: ScreenName) => void;
@@ -123,6 +127,20 @@ export function AppStateProvider({ children }: PropsWithChildren) {
   const addCard = (card: EventCard) => {
     setCards((prev) => [card, ...prev]);
   };
+
+  const applyFinalizedUtterance = useCallback(
+    (utterance: FinalizedUtterance) => {
+      setCards((prev) =>
+        applyUtteranceToDraftCards({
+          cards: prev,
+          roster,
+          matchStartedAt: matchConfig.startedAt,
+          utterance,
+        }),
+      );
+    },
+    [matchConfig.startedAt, roster],
+  );
 
   const seedPhaseOneData = () => {
     const seeded = createSeedBundle({
@@ -240,6 +258,7 @@ export function AppStateProvider({ children }: PropsWithChildren) {
     setRoster,
     setCards,
     addCard,
+    applyFinalizedUtterance,
     setPlayerStats,
     setTeamStats,
     goToScreen,

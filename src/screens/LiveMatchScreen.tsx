@@ -53,8 +53,15 @@ function getRecentEntryLabel(utterance: FinalizedUtterance) {
 }
 
 export function LiveMatchScreen() {
-  const { matchConfig, cards, finishMatch, goToScreen, teamStats, roster } =
-    useAppState();
+  const {
+    matchConfig,
+    cards,
+    finishMatch,
+    goToScreen,
+    teamStats,
+    roster,
+    applyFinalizedUtterance,
+  } = useAppState();
   const {
     support,
     permission,
@@ -88,14 +95,16 @@ export function LiveMatchScreen() {
       );
 
       if (existingIndex === -1) {
+        applyFinalizedUtterance(lastUtterance);
         return [lastUtterance, ...current].slice(0, 8);
       }
 
       const next = [...current];
+      applyFinalizedUtterance(lastUtterance);
       next[existingIndex] = lastUtterance;
       return next;
     });
-  }, [lastUtterance]);
+  }, [applyFinalizedUtterance, lastUtterance]);
 
   const liveTranscript = useMemo(() => {
     return [finalTranscript, interimTranscript].filter(Boolean).join(' ').trim();
@@ -394,7 +403,7 @@ export function LiveMatchScreen() {
           <EventCardList
             cards={cards}
             roster={roster}
-            emptyText="No cards yet. Phase 4 will turn finalized utterances into draft cards."
+            emptyText="No draft cards yet. Hold the mic and say a supported football phrase."
           />
         </section>
 
