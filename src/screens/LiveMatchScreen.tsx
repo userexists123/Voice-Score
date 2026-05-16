@@ -121,7 +121,7 @@ export function LiveMatchScreen() {
   return (
     <ScreenContainer
       title="Live Match"
-      subtitle="The first hold warms the mic if needed. Once ready, each release commits immediately and refinement continues in the background."
+      subtitle="The first hold warms the mic/session. After that, each command should be fast and refinement only upgrades the result when it is actually better."
       actions={
         <button
           type="button"
@@ -172,7 +172,7 @@ export function LiveMatchScreen() {
             <div>
               <h2 className="text-sm font-semibold text-white">Hold-to-talk mic</h2>
               <p className="mt-1 text-sm text-slate-300">
-                If the mic is not ready yet, the first hold initializes it. After that, press and speak immediately.
+                If the mic is not ready yet, the first hold initializes it. After that, hold and speak immediately.
               </p>
             </div>
             <span className="vs-badge">{support}</span>

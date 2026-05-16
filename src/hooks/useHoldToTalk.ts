@@ -318,6 +318,25 @@ async function runFinalPass(blob: Blob, keyterms: string[]): Promise<DeepgramFin
   };
 }
 
+function isBetterResolution(nextTranscript: string, currentTranscript: string, roster: Player[]) {
+  const currentResolution = resolveCommandTranscript(currentTranscript, roster);
+  const nextResolution = resolveCommandTranscript(nextTranscript, roster);
+
+  if (nextResolution.confidence > currentResolution.confidence + 0.05) {
+    return true;
+  }
+
+  if (
+    nextResolution.confidence >= currentResolution.confidence - 0.02 &&
+    nextResolution.player1Id &&
+    !currentResolution.player1Id
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function useHoldToTalk(options: UseHoldToTalkOptions) {
   const streamRef = useRef<MediaStream | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -645,8 +664,12 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
             try {
               const refined = await runFinalPass(wavBlob, keytermPreview);
               const refinedTranscript = normalizeTranscript(refined.transcript ?? '');
+              const currentCommitted = lastUtterance?.utteranceId === utteranceId ? lastUtterance.finalTranscript : '';
 
-              if (refinedTranscript) {
+              if (
+                refinedTranscript &&
+                (!currentCommitted || isBetterResolution(refinedTranscript, currentCommitted, options.roster))
+              ) {
                 commitUtterance(utteranceId, refinedTranscript, true);
               }
             } catch {
@@ -749,7 +772,7 @@ export function useHoldToTalk(options: UseHoldToTalkOptions) {
         socketRef.current.readyState === WebSocket.OPEN &&
         recorderRef.current,
     );
-  }, [commitUtterance, keytermPreview, startAudioCapture, support]);
+  }, [commitUtterance, keytermPreview, lastUtterance, options.roster, startAudioCapture, support]);
 
   const startListening = useCallback(async () => {
     pendingHoldRef.current = true;

@@ -1,4 +1,3 @@
-// src/lib/commandRecognition.ts
 import type {
   CommandResolution,
   EventOutcome,
@@ -40,15 +39,12 @@ const TOKEN_ALIASES: Record<string, string> = {
   past: 'pass',
   passed: 'pass',
   goat: 'goal',
-  gold: 'goal',
   goals: 'goal',
-  yellowed: 'yellow',
-  carded: 'card',
-  successfuly: 'successful',
-  successfully: 'successful',
-  keepers: 'keeper',
   goalie: 'keeper',
   goalkeeper: 'keeper',
+  keepers: 'keeper',
+  successfuly: 'successful',
+  successfully: 'successful',
 };
 
 const KNOWN_COMMAND_PREFIXES = [
@@ -74,9 +70,33 @@ function sanitizeTranscript(value: string): string {
     .trim();
 }
 
+function collapsePhraseAliases(value: string, notes: string[]): string {
+  let result = ` ${value} `;
+
+  const replacements: Array<[RegExp, string, string]> = [
+    [/\bgoal\s+keeper\b/g, ' keeper ', 'phrase corrected: goal keeper -> keeper'],
+    [/\bcall\s+keeper\b/g, ' keeper ', 'phrase corrected: call keeper -> keeper'],
+    [/\bgoalie\b/g, ' keeper ', 'phrase corrected: goalie -> keeper'],
+    [/\bgoal\s+keeper\s+save\b/g, ' save keeper ', 'phrase corrected: goal keeper save -> save keeper'],
+    [/\bcall\s+keeper\s+save\b/g, ' save keeper ', 'phrase corrected: call keeper save -> save keeper'],
+    [/\bpass\s+to\b/g, ' pass ', 'phrase corrected: pass to -> pass'],
+  ];
+
+  for (const [pattern, replacement, note] of replacements) {
+    if (pattern.test(result)) {
+      result = result.replace(pattern, replacement);
+      notes.push(note);
+    }
+  }
+
+  return result.replace(/\s+/g, ' ').trim();
+}
+
 function normalizeWords(value: string): { normalized: string; notes: string[] } {
   const notes: string[] = [];
-  const words = sanitizeTranscript(value)
+  const collapsed = collapsePhraseAliases(sanitizeTranscript(value), notes);
+
+  const words = collapsed
     .split(' ')
     .filter(Boolean)
     .map((word) => {
@@ -182,6 +202,40 @@ function buildCanonicalTranscript(
   return `${eventType.replace('_', ' ')} ${team} ${player1?.jerseyNo ?? ''}`.trim();
 }
 
+function scoreResolution(
+  eventType: EventType | null,
+  team: TeamCode | null,
+  player1: Player | null,
+  jerseyNo: string | null,
+  outcome: EventOutcome,
+  notes: string[],
+): number {
+  let confidence = 0.18;
+
+  if (eventType) confidence += 0.3;
+  if (team) confidence += 0.2;
+  if (player1) confidence += 0.26;
+  else if (jerseyNo) confidence += 0.16;
+  if (outcome !== 'none') confidence += 0.08;
+
+  if (!notes.length) confidence += 0.1;
+  else confidence += 0.03;
+
+  // Penalize incomplete command like "pass blue" with no jersey
+  if (
+    team &&
+    !player1 &&
+    !jerseyNo &&
+    ['pass', 'pass_received', 'shot', 'goal', 'assist', 'dribble', 'recovery', 'yellow_card', 'red_card'].includes(
+      String(eventType),
+    )
+  ) {
+    confidence -= 0.18;
+  }
+
+  return Math.max(0, Math.min(confidence, 0.98));
+}
+
 export function resolveCommandTranscript(rawTranscript: string, roster: Player[]): CommandResolution {
   const { normalized: normalizedBase, notes } = normalizeWords(rawTranscript);
   const normalizedTranscript = maybeReorder(normalizedBase, notes);
@@ -251,6 +305,7 @@ export function resolveCommandTranscript(rawTranscript: string, roster: Player[]
   }
 
   let player1 = findPlayerByTeamAndJersey(roster, team, jerseyNo);
+
   if (!player1 && eventType === 'save' && team) {
     player1 = findKeeperForTeam(roster, team);
     if (player1) {
@@ -258,15 +313,21 @@ export function resolveCommandTranscript(rawTranscript: string, roster: Player[]
     }
   }
 
-  let confidence = 0.18;
-  if (eventType) confidence += 0.3;
-  if (team) confidence += 0.2;
-  if (player1) confidence += 0.26;
-  else if (jerseyNo) confidence += 0.08;
-  if (outcome !== 'none') confidence += 0.08;
-  if (!notes.length) confidence += 0.1;
-  else confidence += 0.03;
-  confidence = Math.min(confidence, 0.98);
+  if (!player1 && eventType === 'save' && !team && tokens.includes('keeper')) {
+    const keepers = roster.filter(
+      (player) =>
+        player.aliases.some((alias) => alias.toLowerCase() === 'keeper') ||
+        player.position.toLowerCase() === 'gk',
+    );
+
+    if (keepers.length === 1) {
+      player1 = keepers[0];
+      team = keepers[0].teamCode;
+      notes.push(`single keeper resolved to ${player1.playerName}`);
+    }
+  }
+
+  const confidence = scoreResolution(eventType, team, player1, jerseyNo, outcome, notes);
 
   if (eventType && team && !player1 && jerseyNo) {
     notes.push(`no roster match found for ${team} ${jerseyNo}`);
