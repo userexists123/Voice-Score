@@ -1,9 +1,10 @@
 import { motion } from 'framer-motion';
 import { useEffect, useMemo, useState, type PointerEvent } from 'react';
-import { EventCardList } from '../components/EventCardList';
+import { EventCardStack } from '../components/EventCardStack';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { SummaryStrip } from '../components/SummaryStrip';
 import { useHoldToTalk } from '../hooks/useHoldToTalk';
+import { buildLiveTeamStats } from '../lib/liveSummary';
 import { useAppState } from '../state/AppStateContext';
 import type { FinalizedUtterance, RecognitionCertainty } from '../types';
 
@@ -58,10 +59,14 @@ export function LiveMatchScreen() {
     cards,
     finishMatch,
     goToScreen,
-    teamStats,
     roster,
+    updateCard,
+    confirmCard,
+    rejectCard,
+    undoLastCard,
     applyFinalizedUtterance,
   } = useAppState();
+
   const {
     support,
     permission,
@@ -110,6 +115,8 @@ export function LiveMatchScreen() {
     return [finalTranscript, interimTranscript].filter(Boolean).join(' ').trim();
   }, [finalTranscript, interimTranscript]);
 
+  const liveTeamStats = useMemo(() => buildLiveTeamStats(cards), [cards]);
+
   const micDisabled = support === 'unsupported' || status === 'error';
 
   const handleHoldStart = (event: PointerEvent<HTMLButtonElement>) => {
@@ -146,7 +153,7 @@ export function LiveMatchScreen() {
         animate={{ opacity: 1, y: 0 }}
         className="space-y-4"
       >
-        <SummaryStrip teamStats={teamStats} />
+        <SummaryStrip teamStats={liveTeamStats} />
 
         <section className="vs-card p-4">
           <div className="flex items-center justify-between">
@@ -399,10 +406,22 @@ export function LiveMatchScreen() {
         </section>
 
         <section className="vs-card p-4">
-          <h2 className="mb-3 text-sm font-semibold text-white">Current card stack</h2>
-          <EventCardList
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Current card stack</h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Swipe left for older cards, swipe right for newer cards, or use the buttons.
+              </p>
+            </div>
+            <span className="vs-badge">Local backup on</span>
+          </div>
+          <EventCardStack
             cards={cards}
             roster={roster}
+            onUpdateCard={updateCard}
+            onConfirmCard={confirmCard}
+            onRejectCard={rejectCard}
+            onUndoLast={undoLastCard}
             emptyText="No draft cards yet. Hold the mic and say a supported football phrase."
           />
         </section>

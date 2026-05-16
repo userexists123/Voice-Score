@@ -3,6 +3,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type PropsWithChildren,
@@ -27,11 +28,21 @@ import {
 import { loadSetupFromGoogleSheet } from '../lib/googleSheets';
 import { applyUtteranceToDraftCards } from '../lib/eventCardParser';
 
+const SESSION_STORAGE_KEY = 'voice-score-current-session-v1';
+
+interface PersistedSessionState extends AppState {
+  savedAt: string;
+}
+
 interface AppStateContextValue extends AppState {
   setSetupDraft: (draft: Partial<SetupDraft>) => void;
   setRoster: (players: Player[]) => void;
   setCards: (cards: EventCard[]) => void;
   addCard: (card: EventCard) => void;
+  updateCard: (eventId: string, patch: Partial<EventCard>) => void;
+  confirmCard: (eventId: string) => void;
+  rejectCard: (eventId: string) => void;
+  undoLastCard: () => void;
   applyFinalizedUtterance: (utterance: FinalizedUtterance) => void;
   setPlayerStats: (stats: PlayerStats[]) => void;
   setTeamStats: (stats: TeamStats[]) => void;
@@ -86,8 +97,71 @@ function createInitialState(): AppState {
   };
 }
 
+function loadPersistedSession(): AppState | null {
+  if (typeof window === 'undefined') return null;
+
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+
+    const parsed = JSON.parse(raw) as Partial<PersistedSessionState>;
+
+    if (!parsed.matchConfig || !Array.isArray(parsed.roster) || !Array.isArray(parsed.cards)) {
+      return null;
+    }
+
+    return {
+      activeScreen: parsed.activeScreen ?? 'setup',
+      setupDraft: parsed.setupDraft ?? {
+        teamRedName: '',
+        teamBlueName: '',
+        sheetUrl: '',
+      },
+      matchConfig: parsed.matchConfig,
+      roster: parsed.roster,
+      cards: parsed.cards,
+      playerStats: parsed.playerStats ?? [],
+      teamStats: parsed.teamStats ?? [],
+      sheetLoad: parsed.sheetLoad ?? createEmptySheetLoad(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearPersistedSession() {
+  if (typeof window === 'undefined') return;
+  window.localStorage.removeItem(SESSION_STORAGE_KEY);
+}
+
+function persistSession(state: AppState) {
+  if (typeof window === 'undefined') return;
+
+  const shouldPersist =
+    state.matchConfig.status !== 'setup' ||
+    state.roster.length > 0 ||
+    state.cards.length > 0 ||
+    Boolean(state.setupDraft.teamRedName || state.setupDraft.teamBlueName || state.setupDraft.sheetUrl);
+
+  if (!shouldPersist) {
+    clearPersistedSession();
+    return;
+  }
+
+  const payload: PersistedSessionState = {
+    ...state,
+    savedAt: new Date().toISOString(),
+  };
+
+  window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+}
+
+function markEdited(patch: Partial<EventCard>) {
+  return Object.keys(patch).some((key) => key !== 'updatedAt');
+}
+
 export function AppStateProvider({ children }: PropsWithChildren) {
-  const initialState = useMemo(() => createInitialState(), []);
+  const initialState = useMemo(() => loadPersistedSession() ?? createInitialState(), []);
   const [activeScreen, setActiveScreen] = useState<AppState['activeScreen']>(
     initialState.activeScreen,
   );
@@ -100,6 +174,19 @@ export function AppStateProvider({ children }: PropsWithChildren) {
   );
   const [teamStats, setTeamStats] = useState<TeamStats[]>(initialState.teamStats);
   const [sheetLoad, setSheetLoad] = useState(initialState.sheetLoad);
+
+  useEffect(() => {
+    persistSession({
+      activeScreen,
+      setupDraft,
+      matchConfig,
+      roster,
+      cards,
+      playerStats,
+      teamStats,
+      sheetLoad,
+    });
+  }, [activeScreen, cards, matchConfig, playerStats, roster, setupDraft, sheetLoad, teamStats]);
 
   const setSetupDraft = (draft: Partial<SetupDraft>) => {
     setSetupDraftState((prev) => {
@@ -126,6 +213,33 @@ export function AppStateProvider({ children }: PropsWithChildren) {
 
   const addCard = (card: EventCard) => {
     setCards((prev) => [card, ...prev]);
+  };
+
+  const updateCard = (eventId: string, patch: Partial<EventCard>) => {
+    setCards((prev) =>
+      prev.map((card) =>
+        card.eventId === eventId
+          ? {
+              ...card,
+              ...patch,
+              edited: card.edited || markEdited(patch),
+              updatedAt: new Date().toISOString(),
+            }
+          : card,
+      ),
+    );
+  };
+
+  const confirmCard = (eventId: string) => {
+    updateCard(eventId, { status: 'confirmed' });
+  };
+
+  const rejectCard = (eventId: string) => {
+    updateCard(eventId, { status: 'rejected' });
+  };
+
+  const undoLastCard = () => {
+    setCards((prev) => prev.slice(1));
   };
 
   const applyFinalizedUtterance = useCallback(
@@ -235,6 +349,7 @@ export function AppStateProvider({ children }: PropsWithChildren) {
 
   const resetAll = () => {
     const next = createInitialState();
+    clearPersistedSession();
     setActiveScreen(next.activeScreen);
     setSetupDraftState(next.setupDraft);
     setMatchConfig(next.matchConfig);
@@ -258,6 +373,10 @@ export function AppStateProvider({ children }: PropsWithChildren) {
     setRoster,
     setCards,
     addCard,
+    updateCard,
+    confirmCard,
+    rejectCard,
+    undoLastCard,
     applyFinalizedUtterance,
     setPlayerStats,
     setTeamStats,
